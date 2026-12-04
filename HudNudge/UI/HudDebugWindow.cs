@@ -5,7 +5,7 @@ using System.Numerics;
 
 namespace HudNudge.Windows
 {
-    public sealed class HudDebugWindow : Window, IDisposable
+    public sealed class HudDebugWindow : Window
     {
         private readonly HudLayoutController hudLayout;
         private readonly Func<bool> getLogHudLayoutEvents;
@@ -35,8 +35,6 @@ namespace HudNudge.Windows
             DrawHudElementSelectorSection();
         }
 
-        public void Dispose() { }
-
         private void DrawEventLoggingSection()
         {
             var logDebugActions = hudLayout.LogHudNudgeDebugActions;
@@ -57,16 +55,9 @@ namespace HudNudge.Windows
         {
             DrawSectionHeader("HUD Select");
 
-            if (hudLayout.IsHudEditorScanActive)
-            {
-                ImGui.TextDisabled($"Learning HUD elements: {hudLayout.HudEditorScanCurrentId}/{hudLayout.MaxHudEditorScanId}");
-            }
-            else
-            {
-                ImGui.TextDisabled($"HUD elements learned: {hudLayout.HudEditorElements.Count}");
-            }
-
             var elements = hudLayout.HudEditorElements;
+            ImGui.TextDisabled($"HUD elements known: {elements.Count}");
+
             if (hudElementIndex >= elements.Count)
             {
                 hudElementIndex = Math.Max(0, elements.Count - 1);
@@ -75,7 +66,7 @@ namespace HudNudge.Windows
             var hasElements = elements.Count > 0;
             var preview = hasElements
                               ? FormatHudEditorElement(elements[hudElementIndex])
-                              : "No HUD elements learned";
+                              : "No HUD elements known";
 
             ImGui.BeginDisabled(!hasElements);
 

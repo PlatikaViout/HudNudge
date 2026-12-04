@@ -45,9 +45,6 @@ namespace HudNudge
         }
 
         public HudSnapResult PreviewSelectedSnap(float threshold, HudSnapMode mode)
-            => FindBestSnap(threshold, mode);
-
-        private HudSnapResult FindBestSnap(float threshold, HudSnapMode mode)
         {
             if (!hudLayout.TryGetSelectedBounds(out var selected))
                 return default;
@@ -110,9 +107,6 @@ namespace HudNudge
                 CheckScreenCenterSnap(selected, screenWidth, screenHeight, threshold, ref bestDistance, ref best);
             }
 
-            if (!best.Found)
-                return best;
-
             return best;
         }
 
@@ -154,7 +148,7 @@ namespace HudNudge
                 centerY);
         }
 
-        void CheckSnapPoint(
+        private static void CheckSnapPoint(
             float sourceX,
             float sourceY,
             float targetX,

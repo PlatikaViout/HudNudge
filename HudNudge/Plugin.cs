@@ -18,9 +18,6 @@ public unsafe sealed class Plugin : IDalamudPlugin
     private const string CommandName = "/hudnudge";
     private const double FirstRepeatDelay = 0.50;
     private const double RepeatDelay = 0.10;
-    private const int VirtualKeyControl = 0x11;
-    private const int VirtualKeyZ = 0x5A;
-    private const int VirtualKeyY = 0x59;
 
     [PluginService]
     internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
@@ -49,7 +46,6 @@ public unsafe sealed class Plugin : IDalamudPlugin
     private readonly HudEditorWindow hudEditorWindow;
     private readonly HudLayoutController hudLayout;
     private readonly HudSnapController hudSnap;
-    private readonly string[] hudLayoutRefreshAddons = ["HudLayout", "_HudLayoutWindow", "_HudLayoutScreen"];
 
     private bool movementKeysHeld;
     private bool undoKeysHeld;
@@ -100,23 +96,18 @@ public unsafe sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw += Draw;
         PluginInterface.UiBuilder.OpenMainUi += OpenHudLayoutEditor;
         Framework.Update += OnFrameworkUpdate;
-        AddonLifecycle.RegisterListener(AddonEvent.PostRefresh, hudLayoutRefreshAddons, OnHudLayoutRefresh);
         AddonLifecycle.RegisterListener(AddonEvent.PostReceiveEvent, "_HudLayoutScreen", OnHudLayoutReceiveEvent);
     }
 
     public void Dispose()
     {
         AddonLifecycle.UnregisterListener(AddonEvent.PostReceiveEvent, "_HudLayoutScreen", OnHudLayoutReceiveEvent);
-        AddonLifecycle.UnregisterListener(OnHudLayoutRefresh);
         Framework.Update -= OnFrameworkUpdate;
         PluginInterface.UiBuilder.OpenMainUi -= OpenHudLayoutEditor;
         PluginInterface.UiBuilder.Draw -= Draw;
         CommandManager.RemoveHandler(CommandName);
 
         WindowSystem.RemoveAllWindows();
-        hudDebugWindow.Dispose();
-        hudEditorWindow.Dispose();
-        hudLayout.Dispose();
     }
 
     private static bool IsPhysicalKeyDown(VirtualKey key)
@@ -183,18 +174,8 @@ public unsafe sealed class Plugin : IDalamudPlugin
             $"HUD layout event: Type={eventArgs.AtkEventType}, Param={eventArgs.EventParam}, SelectedNode={selectedNodeId}");
     }
 
-    private void OnHudLayoutRefresh(AddonEvent type, AddonArgs args)
-    {
-        if (args is AddonRefreshArgs refreshArgs)
-        {
-            hudLayout.HandleHudLayoutRefresh(refreshArgs.AtkValues, refreshArgs.AtkValueCount);
-        }
-    }
-
     private void OnFrameworkUpdate(IFramework framework)
     {
-        hudLayout.UpdateHudEditorElementDiscovery();
-
         if (hudLayout.IsHudLayoutOpen)
         {
             hudLayout.ContinuePendingUndoRestore();
@@ -240,8 +221,7 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     private bool HandleUndoHotkey()
     {
-        var isUndoDown = (GetAsyncKeyState(VirtualKeyControl) & 0x8000) != 0
-                         && (GetAsyncKeyState(VirtualKeyZ) & 0x8000) != 0;
+        var isUndoDown = IsPhysicalKeyDown(VirtualKey.CONTROL) && IsPhysicalKeyDown(VirtualKey.Z);
 
         if (!isUndoDown)
         {
@@ -260,8 +240,7 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     private bool HandleRedoHotkey()
     {
-        var isRedoDown = (GetAsyncKeyState(VirtualKeyControl) & 0x8000) != 0
-                         && (GetAsyncKeyState(VirtualKeyY) & 0x8000) != 0;
+        var isRedoDown = IsPhysicalKeyDown(VirtualKey.CONTROL) && IsPhysicalKeyDown(VirtualKey.Y);
 
         if (!isRedoDown)
         {
@@ -296,12 +275,7 @@ public unsafe sealed class Plugin : IDalamudPlugin
             return true;
         }
 
-        var elapsed = now - lastMovementTime;
-
-        if (elapsed < FirstRepeatDelay)
-            return false;
-
-        if (elapsed < FirstRepeatDelay + RepeatDelay)
+        if (now - lastMovementTime < FirstRepeatDelay + RepeatDelay)
             return false;
 
         lastMovementTime = now - FirstRepeatDelay;

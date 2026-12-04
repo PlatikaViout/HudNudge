@@ -1,33 +1,28 @@
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 
 namespace HudNudge
 {
-    public readonly record struct HudEditorElement(ushort Id, string AddonName);
+    public readonly record struct HudEditorElement(uint Id, string AddonName);
 
     public readonly record struct HudUndoEntry(
         Vector2 Position,
         uint NodeId,
-        ushort HudId,
+        ushort AddonId,
         string Name);
 
-    public unsafe sealed class HudLayoutController : IDisposable
+    public unsafe sealed class HudLayoutController
     {
         private const uint SaveButtonNodeId = 16;
-        public const int HudNodeIdMin = 20000;
-        public const int HudNodeIdMax = 20100;
-        public const int MinSnapNodeSize = 20;
+        private const int HudNodeIdMin = 20000;
+        private const int HudNodeIdMax = 20100;
+        private const int MinSnapNodeSize = 20;
         private const int MaxUndoHistory = 100;
-        private const ushort HudEditorScanMinId = 0;
-        private const ushort HudEditorScanMaxId = 100;
-        private const int HudEditorScanWarmupFrames = 20;
-        private const int HudEditorScanWaitFrames = 4;
-        private const string HudEditorScanResetName = "_ActionBar";
         private const int UndoRestoreMaxWaitFrames = 30;
         private const double VanillaMoveSettleDelay = 0.35;
 
@@ -36,8 +31,8 @@ namespace HudNudge
         private readonly List<HudUndoEntry> undoHistory = new();
         private readonly List<HudUndoEntry> redoHistory = new();
         private string lastUndoReason = string.Empty;
-        private readonly List<HudEditorElement> hudEditorElements = new();
-        private readonly Dictionary<string, ushort> hudEditorIdsByAddonName = new(StringComparer.Ordinal);
+        private List<HudEditorElement>? hudEditorElements;
+        private Dictionary<string, uint>? hudEditorIdsByAddonName;
         private HudUndoEntry? pendingUndoRestore;
         private bool pendingUndoRestoreIsRedo;
         private HudUndoEntry? lastObservedEntry;
@@ -48,49 +43,29 @@ namespace HudNudge
         private bool wasLeftMouseDown;
         private bool isRestoringUndo;
         private bool suppressNextObservedMovement;
-        private bool wasHudLayoutOpen;
-        private int lastHudEditorElementId = -1;
-        private bool hudEditorScanActive;
-        private int hudEditorScanWarmupFrames;
-        private ushort hudEditorScanNextId = HudEditorScanMinId;
-        private int hudEditorScanPendingId = -1;
-        private int hudEditorScanWaitFrames;
-        private bool hudEditorScanWaitingForReset;
-        private bool hudEditorScanHidScreen;
-        private short hudEditorScanScreenX;
-        private short hudEditorScanScreenY;
-        private bool hudEditorScanHidWindow;
-        private short hudEditorScanWindowX;
-        private short hudEditorScanWindowY;
 
         public int UndoCount => undoHistory.Count + (pendingUndoRestore.HasValue ? 1 : 0);
         public int RedoCount => redoHistory.Count;
-        public IReadOnlyList<HudEditorElement> HudEditorElements => hudEditorElements;
         public bool LogHudNudgeDebugActions { get; set; }
-        public bool IsHudEditorScanActive => hudEditorScanActive;
-        public int HudEditorScanCurrentId => hudEditorScanPendingId >= 0 ? hudEditorScanPendingId : hudEditorScanNextId;
-        public int MaxHudEditorScanId => HudEditorScanMaxId;
         public int HistoryRestoreVersion { get; private set; }
+
+        /// <summary>
+        /// HUD editor list entries, read once from the game's static HUD layout addon table.
+        /// The editor's list IDs are the rows of the Hud sheet, which this table maps to addon names.
+        /// </summary>
+        public IReadOnlyList<HudEditorElement> HudEditorElements
+        {
+            get
+            {
+                EnsureHudEditorElements();
+                return hudEditorElements!;
+            }
+        }
 
         private void LogDebug(string message)
         {
             if (LogHudNudgeDebugActions)
-            {
                 Plugin.Log.Information(message);
-            }
-        }
-
-        public void HandleHudLayoutRefresh(nint valuesPtr, uint valueCount)
-        {
-            if (valueCount < 2
-                || !TryGetAtkInt(valuesPtr, 0, out var action)
-                || action != 3
-                || !TryGetAtkInt(valuesPtr, 1, out var id))
-            {
-                return;
-            }
-
-            lastHudEditorElementId = id;
         }
 
         public void OpenHudLayoutEditor()
@@ -104,39 +79,6 @@ namespace HudNudge
             }
 
             agent->Show();
-        }
-
-        public void Dispose()
-        {
-            RestoreHudLayoutAddons();
-        }
-
-        public void UpdateHudEditorElementDiscovery()
-        {
-            var isOpen = IsHudLayoutOpen && GetHudLayoutCallbackWindow() != null;
-            if (isOpen && !wasHudLayoutOpen)
-            {
-                StartHudEditorElementScan();
-            }
-            else if (!isOpen && wasHudLayoutOpen)
-            {
-                hudEditorScanActive = false;
-                RestoreHudLayoutAddons();
-            }
-
-            wasHudLayoutOpen = isOpen;
-
-            if (!hudEditorScanActive)
-                return;
-
-            if (hudEditorScanWarmupFrames > 0)
-            {
-                hudEditorScanWarmupFrames--;
-                return;
-            }
-
-            HideHudLayoutAddons();
-            StepHudEditorElementScan();
         }
 
         public void HandleCommand(string args)
@@ -215,7 +157,7 @@ namespace HudNudge
             window->FireCallbackInt(8);
         }
 
-        public bool SelectHudEditorElementById(ushort hudId)
+        public bool SelectHudEditorElementById(uint hudId)
         {
             var window = GetHudLayoutCallbackWindow();
 
@@ -224,197 +166,58 @@ namespace HudNudge
 
             var values = stackalloc AtkValue[2];
             values[0].SetInt(3);
-            values[1].SetInt(hudId);
+            values[1].SetInt((int)hudId);
             window->FireCallback(2, values, true);
             return true;
         }
 
-        public bool SelectHudEditorElementByName(string addonName)
+        private bool TrySelectHudEditorElementByName(string addonName)
         {
-            if (!hudEditorIdsByAddonName.TryGetValue(addonName, out var hudId))
-            {
-                LogDebug($"HUD select by name failed: {addonName} not learned. Learned count: {hudEditorIdsByAddonName.Count}.");
-                return false;
-            }
+            EnsureHudEditorElements();
 
-            LogDebug($"HUD select by name: {addonName} -> id {hudId}.");
+            if (!hudEditorIdsByAddonName!.TryGetValue(addonName, out var hudId))
+                return false;
+
             return SelectHudEditorElementById(hudId);
         }
 
-        private void StartHudEditorElementScan()
+        private void EnsureHudEditorElements()
         {
-            hudEditorElements.Clear();
-            hudEditorIdsByAddonName.Clear();
-            hudEditorScanActive = true;
-            hudEditorScanWarmupFrames = HudEditorScanWarmupFrames;
-            hudEditorScanNextId = HudEditorScanMinId;
-            hudEditorScanPendingId = -1;
-            hudEditorScanWaitFrames = 0;
-            hudEditorScanWaitingForReset = false;
-            LogDebug($"HUD editor element scan started ({HudEditorScanMinId}-{HudEditorScanMaxId}).");
-        }
+            if (hudEditorElements != null)
+                return;
 
-        private void StepHudEditorElementScan()
-        {
-            if (hudEditorScanPendingId >= 0)
+            hudEditorElements = new List<HudEditorElement>();
+            hudEditorIdsByAddonName = new Dictionary<string, uint>(StringComparer.Ordinal);
+
+            try
             {
-                if (hudEditorScanWaitingForReset)
+                if (HudLayoutAddon.GetArrayPointer() == null)
                 {
-                    if (TryGetSelectedAddonName(out var resetName)
-                        && string.Equals(resetName, HudEditorScanResetName, StringComparison.Ordinal))
-                    {
-                        hudEditorScanWaitingForReset = false;
-                        hudEditorScanWaitFrames = 0;
-                        SelectHudEditorElementById((ushort)hudEditorScanPendingId);
-                        return;
-                    }
-
-                    hudEditorScanWaitFrames++;
-                    if (hudEditorScanWaitFrames < HudEditorScanWaitFrames)
-                        return;
-
-                    hudEditorScanWaitingForReset = false;
-                    hudEditorScanWaitFrames = 0;
-                    SelectHudEditorElementById((ushort)hudEditorScanPendingId);
+                    Plugin.Log.Warning("HUD layout addon table is not available; undo/redo will select elements by clicking them.");
                     return;
                 }
 
-                if (lastHudEditorElementId == hudEditorScanPendingId && TryGetSelectedAddonName(out var addonName))
+                foreach (ref readonly var entry in HudLayoutAddon.GetSpan())
                 {
-                    if (hudEditorScanPendingId != HudEditorScanMinId
-                        && string.Equals(addonName, HudEditorScanResetName, StringComparison.Ordinal))
-                    {
-                        hudEditorScanWaitFrames++;
-                        if (hudEditorScanWaitFrames < HudEditorScanWaitFrames)
-                            return;
+                    if (!entry.AddonName.HasValue)
+                        continue;
 
-                        hudEditorScanPendingId = -1;
-                        hudEditorScanWaitFrames = 0;
-                        return;
-                    }
+                    var name = entry.AddonName.ToString();
 
-                    AddOrUpdateHudEditorElement((ushort)hudEditorScanPendingId, addonName);
-                    hudEditorScanPendingId = -1;
-                    hudEditorScanWaitFrames = 0;
-                    return;
+                    if (string.IsNullOrWhiteSpace(name) || !hudEditorIdsByAddonName.TryAdd(name, entry.HudRowId))
+                        continue;
+
+                    hudEditorElements.Add(new HudEditorElement(entry.HudRowId, name));
                 }
 
-                hudEditorScanWaitFrames++;
-                if (hudEditorScanWaitFrames < HudEditorScanWaitFrames)
-                    return;
-
-                hudEditorScanPendingId = -1;
-                hudEditorScanWaitFrames = 0;
+                hudEditorElements.Sort((a, b) => a.Id != b.Id
+                                                      ? a.Id.CompareTo(b.Id)
+                                                      : string.CompareOrdinal(a.AddonName, b.AddonName));
             }
-
-            if (hudEditorScanNextId > HudEditorScanMaxId)
+            catch (Exception ex)
             {
-                hudEditorScanActive = false;
-                RestoreHudLayoutAddons();
-                LogDebug($"HUD editor element scan done. Learned {hudEditorElements.Count} elements.");
-                return;
+                Plugin.Log.Warning(ex, "Failed to read the HUD layout addon table.");
             }
-
-            hudEditorScanPendingId = hudEditorScanNextId++;
-            hudEditorScanWaitFrames = 0;
-            hudEditorScanWaitingForReset = hudEditorScanPendingId != HudEditorScanMinId;
-            SelectHudEditorElementById(hudEditorScanWaitingForReset ? HudEditorScanMinId : (ushort)hudEditorScanPendingId);
-        }
-
-        private void AddOrUpdateHudEditorElement(ushort hudId, string addonName)
-        {
-            hudEditorIdsByAddonName[addonName] = hudId;
-
-            for (var i = 0; i < hudEditorElements.Count; i++)
-            {
-                if (hudEditorElements[i].Id != hudId)
-                    continue;
-
-                hudEditorElements[i] = new HudEditorElement(hudId, addonName);
-                LogDebug($"HUD learned update: {addonName} -> id {hudId}.");
-                return;
-            }
-
-            hudEditorElements.Add(new HudEditorElement(hudId, addonName));
-            LogDebug($"HUD learned add: {addonName} -> id {hudId}.");
-        }
-
-        private void HideHudLayoutAddons()
-        {
-            HideHudLayoutScreen();
-            HideHudLayoutWindow();
-        }
-
-        private void RestoreHudLayoutAddons()
-        {
-            RestoreHudLayoutScreen();
-            RestoreHudLayoutWindow();
-        }
-
-        private void HideHudLayoutScreen()
-        {
-            var screen = GetHudLayoutScreen();
-
-            if (screen == null)
-                return;
-
-            var unit = (AtkUnitBase*)screen;
-
-            if (!hudEditorScanHidScreen)
-            {
-                hudEditorScanScreenX = unit->X;
-                hudEditorScanScreenY = unit->Y;
-                hudEditorScanHidScreen = true;
-            }
-
-            unit->SetPosition(-32000, -32000);
-        }
-
-        private void RestoreHudLayoutScreen()
-        {
-            if (!hudEditorScanHidScreen)
-                return;
-
-            var screen = GetHudLayoutScreen();
-
-            if (screen != null)
-            {
-                ((AtkUnitBase*)screen)->SetPosition(hudEditorScanScreenX, hudEditorScanScreenY);
-            }
-
-            hudEditorScanHidScreen = false;
-        }
-
-        private void HideHudLayoutWindow()
-        {
-            var window = GetHudLayoutWindow();
-
-            if (window == null)
-                return;
-
-            if (!hudEditorScanHidWindow)
-            {
-                hudEditorScanWindowX = window->X;
-                hudEditorScanWindowY = window->Y;
-                hudEditorScanHidWindow = true;
-            }
-
-            window->SetPosition(-32000, -32000);
-        }
-
-        private void RestoreHudLayoutWindow()
-        {
-            if (!hudEditorScanHidWindow)
-                return;
-
-            var window = GetHudLayoutWindow();
-
-            if (window != null)
-            {
-                window->SetPosition(hudEditorScanWindowX, hudEditorScanWindowY);
-            }
-
-            hudEditorScanHidWindow = false;
         }
 
         public bool TryGetHudLayoutWindowBounds(out Vector2 pos, out Vector2 size)
@@ -430,9 +233,7 @@ namespace HudNudge
             var node = window->RootNode;
             var scale = node->ScaleX;
 
-            pos = hudEditorScanHidWindow
-                      ? new Vector2(hudEditorScanWindowX, hudEditorScanWindowY)
-                      : new Vector2(window->X, window->Y);
+            pos = new Vector2(window->X, window->Y);
             size = new Vector2(node->Width * scale, node->Height * scale);
 
             return true;
@@ -440,20 +241,13 @@ namespace HudNudge
 
         public bool SetHudLayoutWindowPosition(Vector2 pos)
         {
-            var x = (short)Math.Clamp((int)MathF.Round(pos.X), short.MinValue, short.MaxValue);
-            var y = (short)Math.Clamp((int)MathF.Round(pos.Y), short.MinValue, short.MaxValue);
-
-            if (hudEditorScanHidWindow)
-            {
-                hudEditorScanWindowX = x;
-                hudEditorScanWindowY = y;
-            }
-
             var window = GetHudLayoutWindow();
 
             if (window == null)
-                return hudEditorScanHidWindow;
+                return false;
 
+            var x = (short)Math.Clamp((int)MathF.Round(pos.X), short.MinValue, short.MaxValue);
+            var y = (short)Math.Clamp((int)MathF.Round(pos.Y), short.MinValue, short.MaxValue);
             window->SetPosition(x, y);
             return true;
         }
@@ -471,9 +265,6 @@ namespace HudNudge
                    );
         }
 
-        public bool TryGetSelectedScreenPosition(out string name, out float screenX, out float screenY)
-            => TryGetSelectedScreenPosition("TopLeft", out name, out screenX, out screenY);
-
         public bool TryGetSelectedScreenPosition(string anchor, out string name, out float screenX, out float screenY)
         {
             name = string.Empty;
@@ -483,7 +274,7 @@ namespace HudNudge
             if (!TryGetSelectedOverlay(out var unit, out var node))
                 return false;
 
-            name = unit->NameString.ToString();
+            name = unit->NameString;
             screenX = node->X;
             screenY = node->Y;
 
@@ -492,10 +283,7 @@ namespace HudNudge
             return true;
         }
 
-        public bool SetSelectedScreenPosition(float x, float y)
-            => SetSelectedScreenPosition(x, y, "TopLeft");
-
-        public bool SetSelectedScreenPosition(float x, float y, string anchor)
+        public bool SetSelectedScreenPosition(float x, float y, string anchor = "TopLeft")
         {
             if (!TryGetSelectedOverlay(out _, out var node))
                 return false;
@@ -520,7 +308,7 @@ namespace HudNudge
                 return false;
 
             rect = new HudSnapRect(
-                unit->NameString.ToString(),
+                unit->NameString,
                 node->X,
                 node->Y,
                 node->Width,
@@ -545,43 +333,19 @@ namespace HudNudge
             var result = new List<HudSnapRect>();
             var screen = GetHudLayoutScreen();
 
-            if (screen == null)
-                return result;
-
-            var unit = (AtkUnitBase*)screen;
-
-            if (unit->RootNode == null)
+            if (screen == null || screen->RootNode == null)
                 return result;
 
             var selectedNode = screen->SelectedOverlayNode == null
                                    ? null
                                    : &screen->SelectedOverlayNode->AtkResNode;
 
-            CollectBounds(unit->RootNode, result, selectedNode);
+            CollectBounds(screen->RootNode, result, selectedNode);
 
             return result;
         }
 
-        public IReadOnlyList<(Vector2 position, uint nodeId, ushort hudId, string name, float width, float height)> GetVisibleHudElements()
-        {
-            var result = new List<(Vector2, uint, ushort, string, float, float)>();
-            var screen = GetHudLayoutScreen();
-
-            if (screen == null)
-                return result;
-
-            var unit = (AtkUnitBase*)screen;
-
-            if (unit->RootNode == null)
-                return result;
-
-            var addonNames = GetLoadedHudAddonNamesById();
-            CollectVisibleHudElements(unit->RootNode, result, addonNames);
-
-            return result;
-        }
-
-        public static AddonHudLayoutScreen* GetHudLayoutScreen()
+        private static AddonHudLayoutScreen* GetHudLayoutScreen()
         {
             var ptr = Plugin.GameGui.GetAddonByName("_HudLayoutScreen");
             return ptr == nint.Zero ? null : (AddonHudLayoutScreen*)ptr.Address;
@@ -604,22 +368,13 @@ namespace HudNudge
 
         private static bool TryGetSelected(
             AddonHudLayoutScreen* screen,
-            out void* info,
+            out MoveableAddonInfoStruct* info,
             out AtkUnitBase* unit)
         {
-            info = null;
-            unit = null;
-
-            if (screen->SelectedAddon == null)
-                return false;
-
-            if (screen->SelectedAddon->SelectedAtkUnit == null)
-                return false;
-
             info = screen->SelectedAddon;
-            unit = screen->SelectedAddon->SelectedAtkUnit;
+            unit = info == null ? null : info->SelectedAtkUnit;
 
-            return true;
+            return unit != null;
         }
 
         private static bool TryGetSelectedOverlay(out AtkUnitBase* unit, out AtkResNode* node)
@@ -651,20 +406,14 @@ namespace HudNudge
             node->SetPositionFloat(node->X + dx, node->Y + dy);
         }
 
-        private static void MarkChanged(void* info)
+        private static void MarkChanged(MoveableAddonInfoStruct* info)
         {
-            var raw = (byte*)info;
-            *(byte*)(raw + 0x4F) = 1;
+            info->PositionHasChanged = 1;
 
             var agent = AgentHUDLayout.Instance();
 
-            if (agent == null)
-                return;
-
-            agent->NeedToSave = true;
-
-            var agentRaw = (byte*)agent;
-            *(byte*)(agentRaw + 0x70) = 1;
+            if (agent != null)
+                agent->NeedToSave = true;
         }
 
         private static void ActivateSaveButton()
@@ -735,24 +484,20 @@ namespace HudNudge
             }
         }
 
-        private static AtkResNode* FindNode(AtkResNode* node, uint id)
+        private static AtkResNode* FindNode(AtkResNode* node, uint id, bool visibleHudElementOnly = false)
         {
             if (node == null)
                 return null;
 
-            if (node->NodeId == id)
+            if (node->NodeId == id && (!visibleHudElementOnly || IsVisibleHudElement(node)))
                 return node;
 
-            var child = node->ChildNode;
-
-            while (child != null)
+            for (var child = node->ChildNode; child != null; child = child->PrevSiblingNode)
             {
-                var found = FindNode(child, id);
+                var found = FindNode(child, id, visibleHudElementOnly);
 
                 if (found != null)
                     return found;
-
-                child = child->PrevSiblingNode;
             }
 
             return null;
@@ -763,7 +508,7 @@ namespace HudNudge
             if (node == null)
                 return;
 
-            if (IsSnapCandidate(node, selectedNode))
+            if (node != selectedNode && IsVisibleHudElement(node))
             {
                 result.Add(new HudSnapRect(
                                $"node_{node->NodeId}",
@@ -773,81 +518,8 @@ namespace HudNudge
                                node->Height));
             }
 
-            var child = node->ChildNode;
-
-            while (child != null)
-            {
+            for (var child = node->ChildNode; child != null; child = child->PrevSiblingNode)
                 CollectBounds(child, result, selectedNode);
-                child = child->PrevSiblingNode;
-            }
-        }
-
-        private static void CollectVisibleHudElements(
-            AtkResNode* node,
-            List<(Vector2 position, uint nodeId, ushort hudId, string name, float width, float height)> result,
-            IReadOnlyDictionary<ushort, string> addonNames)
-        {
-            if (node == null)
-                return;
-
-            if (IsVisibleHudElement(node))
-            {
-                var hudId = (ushort)(node->NodeId - HudNodeIdMin);
-                var name = addonNames.TryGetValue(hudId, out var addonName)
-                               ? addonName
-                               : $"node_{node->NodeId}";
-
-                result.Add((
-                               new Vector2(node->X, node->Y),
-                               node->NodeId,
-                               hudId,
-                               name,
-                               node->Width,
-                               node->Height));
-            }
-
-            var child = node->ChildNode;
-
-            while (child != null)
-            {
-                CollectVisibleHudElements(child, result, addonNames);
-                child = child->PrevSiblingNode;
-            }
-        }
-
-        private static Dictionary<ushort, string> GetLoadedHudAddonNamesById()
-        {
-            var result = new Dictionary<ushort, string>();
-            var manager = RaptureAtkUnitManager.Instance();
-
-            if (manager == null)
-                return result;
-
-            foreach (var entry in manager->AllLoadedUnitsList.Entries)
-            {
-                var unit = (AtkUnitBase*)entry;
-
-                if (unit == null)
-                    continue;
-
-                if (!unit->IsReady || unit->RootNode == null)
-                    continue;
-
-                var name = unit->NameString.ToString();
-
-                if (string.IsNullOrWhiteSpace(name))
-                    continue;
-
-                result.TryAdd(unit->Id, name);
-            }
-
-            return result;
-        }
-
-        private static bool IsSnapCandidate(AtkResNode* node, AtkResNode* selectedNode)
-        {
-            return node != selectedNode
-                   && IsVisibleHudElement(node);
         }
 
         private static bool IsVisibleHudElement(AtkResNode* node)
@@ -859,135 +531,58 @@ namespace HudNudge
                    && node->NodeId <= HudNodeIdMax;
         }
 
-        public void SelectHudElementByNodeId(uint nodeId)
+        /// <summary>
+        /// Fallback selection for elements missing from the HUD layout addon table:
+        /// clicks the center of the element's overlay in the HUD layout screen.
+        /// </summary>
+        private bool TryClickHudElementOverlay(uint nodeId)
         {
             if (nodeId < HudNodeIdMin || nodeId > HudNodeIdMax)
-            {
-                LogDebug($"Node ID {nodeId} is outside the HUD element node range.");
-                return;
-            }
+                return false;
 
             var screen = GetHudLayoutScreen();
 
             if (screen == null || screen->RootNode == null)
-            {
-                LogDebug("HUD layout screen is not available.");
-                return;
-            }
+                return false;
 
-            var node = FindVisibleHudElementNode(screen->RootNode, nodeId);
+            var node = FindNode(screen->RootNode, nodeId, true);
 
             if (node == null)
-            {
-                LogDebug($"Visible HUD overlay Node ID {nodeId} was not found.");
-                return;
-            }
+                return false;
 
             var centerX = (int)MathF.Round(node->X + node->Width / 2f);
             var centerY = (int)MathF.Round(node->Y + node->Height / 2f);
 
             Plugin.ClickScreenPosition(centerX, centerY);
-
-            var selectedText = TryGetSelectedNodeId(out var selectedNodeId)
-                                   ? selectedNodeId.ToString()
-                                   : "none";
-
-            LogDebug($"Clicked Node ID {nodeId} at ({centerX}, {centerY}). Current selected node: {selectedText}.");
-        }
-
-        public void SelectVisibleHudElementByName(string name)
-        {
-            var elements = GetVisibleHudElements();
-            var element = elements.FirstOrDefault(e => e.name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-            if (element.nodeId == 0)
-            {
-                LogDebug($"Visible HUD addon '{name}' was not found.");
-                return;
-            }
-
-            ClickVisibleHudElement(element, $"HUD addon {element.name}");
-        }
-
-        private void ClickVisibleHudElement(
-            (Vector2 position, uint nodeId, ushort hudId, string name, float width, float height) element,
-            string label)
-        {
-            var centerX = (int)MathF.Round(element.position.X + element.width / 2f);
-            var centerY = (int)MathF.Round(element.position.Y + element.height / 2f);
-
-            ClickHudLayoutPosition(centerX, centerY);
-            LogDebug($"Clicked {label} at ({centerX}, {centerY}).");
-        }
-
-        public void ClickHudLayoutPosition(int x, int y)
-        {
-            Plugin.ClickScreenPosition(x, y);
-
-            var selectedText = TryGetSelectedNodeId(out var selectedNodeId)
-                                   ? selectedNodeId.ToString()
-                                   : "none";
-
-            LogDebug($"Clicked HUD layout position ({x}, {y}). Current selected node: {selectedText}.");
-        }
-
-        private static AtkResNode* FindVisibleHudElementNode(AtkResNode* node, uint id)
-        {
-            if (node == null)
-                return null;
-
-            if (node->NodeId == id && IsVisibleHudElement(node))
-                return node;
-
-            var child = node->ChildNode;
-
-            while (child != null)
-            {
-                var found = FindVisibleHudElementNode(child, id);
-
-                if (found != null)
-                    return found;
-
-                child = child->PrevSiblingNode;
-            }
-
-            return null;
+            LogDebug($"Clicked HUD overlay node {nodeId} at ({centerX}, {centerY}).");
+            return true;
         }
 
         public void UndoLastMove()
         {
             if (pendingUndoRestore.HasValue)
             {
-                LogDebug($"Undo button: continue pending restore {FormatUndoEntry(pendingUndoRestore.Value)}.");
-                RestorePosition(pendingUndoRestore.Value, false, pendingUndoRestoreIsRedo);
+                RestorePosition(pendingUndoRestore.Value, pendingUndoRestoreIsRedo);
                 return;
             }
 
             if (undoHistory.Count == 0)
-            {
-                LogDebug("Nothing to undo.");
                 return;
-            }
 
             var entry = undoHistory[^1];
             undoHistory.RemoveAt(undoHistory.Count - 1);
             lastUndoReason = string.Empty;
-            LogDebug($"Undo button: pop {FormatUndoEntry(entry)}. Undo left after pop: {UndoCount}.");
-            RestorePosition(entry, false, false);
+            RestorePosition(entry, false);
         }
 
         public void RedoLastMove()
         {
             if (redoHistory.Count == 0)
-            {
-                LogDebug("Nothing to redo.");
                 return;
-            }
 
             var entry = redoHistory[^1];
             redoHistory.RemoveAt(redoHistory.Count - 1);
-            LogDebug($"Redo button: pop {FormatUndoEntry(entry)}. Redo left after pop: {RedoCount}.");
-            RestorePosition(entry, false, true);
+            RestorePosition(entry, true);
         }
 
         public void ContinuePendingUndoRestore()
@@ -996,10 +591,10 @@ namespace HudNudge
                 return;
 
             var entry = pendingUndoRestore.Value;
-            if (TryGetSelectedOverlay(out var selectedUnit, out var selectedNode)
-                && IsSameHudElement(entry, selectedUnit, selectedNode))
+            if (TryGetSelectedOverlay(out var selectedUnit, out _)
+                && IsSameHudElement(entry, selectedUnit))
             {
-                RestorePosition(entry, false, pendingUndoRestoreIsRedo);
+                RestorePosition(entry, pendingUndoRestoreIsRedo);
                 pendingUndoRestoreWaitFrames = 0;
                 return;
             }
@@ -1062,9 +657,7 @@ namespace HudNudge
             lastObservedEntry = current;
 
             if (leftMouseReleased)
-            {
                 FlushPendingVanillaMove();
-            }
         }
 
         private void RecordUndoSnapshot()
@@ -1090,21 +683,17 @@ namespace HudNudge
             if (Vector2.DistanceSquared(start.Position, latest.Position) < 0.01f)
                 return;
 
-            RecordUndoEntry(start, $"vanilla move to ({latest.Position.X}, {latest.Position.Y})", false);
+            RecordUndoEntry(start, "vanilla move", false);
         }
 
         private void RecordUndoEntry(HudUndoEntry entry, string reason, bool skipSameTarget)
         {
-            if (undoHistory.Count > 0)
+            if (skipSameTarget
+                && undoHistory.Count > 0
+                && lastUndoReason == reason
+                && IsSameUndoTarget(undoHistory[^1], entry))
             {
-                var latest = undoHistory[^1];
-                if (skipSameTarget
-                    && lastUndoReason == reason
-                    && IsSameUndoTarget(latest, entry))
-                {
-                    LogDebug($"Undo write skipped same target ({reason}): {FormatUndoEntry(entry)}. Undo count: {UndoCount}.");
-                    return;
-                }
+                return;
             }
 
             PushUndoEntry(entry, reason, true);
@@ -1114,15 +703,12 @@ namespace HudNudge
         {
             undoHistory.Add(entry);
             lastUndoReason = reason;
+
             if (clearRedo)
-            {
                 redoHistory.Clear();
-            }
 
             if (undoHistory.Count > MaxUndoHistory)
-            {
                 undoHistory.RemoveAt(0);
-            }
 
             LogDebug($"Undo write ({reason}): {FormatUndoEntry(entry)}. Undo count: {UndoCount}.");
         }
@@ -1130,17 +716,14 @@ namespace HudNudge
         private void PushRedoEntry(HudUndoEntry entry)
         {
             redoHistory.Add(entry);
-            if (redoHistory.Count > MaxUndoHistory)
-            {
-                redoHistory.RemoveAt(0);
-            }
 
-            LogDebug($"Redo write: {FormatUndoEntry(entry)}. Redo count: {RedoCount}.");
+            if (redoHistory.Count > MaxUndoHistory)
+                redoHistory.RemoveAt(0);
         }
 
         private static bool IsSameUndoTarget(HudUndoEntry left, HudUndoEntry right)
         {
-            if (left.HudId == right.HudId && left.HudId != 0)
+            if (left.AddonId == right.AddonId && left.AddonId != 0)
                 return true;
 
             return left.Name.Equals(right.Name, StringComparison.Ordinal);
@@ -1157,107 +740,57 @@ namespace HudNudge
                 new Vector2(node->X, node->Y),
                 node->NodeId,
                 unit->Id,
-                unit->NameString.ToString());
+                unit->NameString);
             return true;
         }
 
-        private static bool TryGetSelectedAddonName(out string addonName)
+        private void RestorePosition(HudUndoEntry entry, bool isRedo)
         {
-            addonName = string.Empty;
-
-            var screen = GetHudLayoutScreen();
-            if (screen == null || screen->SelectedAddon == null || screen->SelectedAddon->SelectedAtkUnit == null)
-                return false;
-
-            addonName = screen->SelectedAddon->SelectedAtkUnit->NameString.ToString();
-            return !string.IsNullOrWhiteSpace(addonName);
-        }
-
-        private void RestorePosition(HudUndoEntry entry, bool keepHistory, bool isRedo)
-        {
-            if (TryGetSelectedOverlay(out var selectedUnit, out var selectedNode)
-                && IsSameHudElement(entry, selectedUnit, selectedNode))
+            if (TryGetSelectedOverlay(out var selectedUnit, out _)
+                && IsSameHudElement(entry, selectedUnit))
             {
-                LogDebug($"{(isRedo ? "Redo" : "Undo")} restore: target already selected, moving {FormatUndoEntry(entry)}.");
-                if (!keepHistory && TryCreateUndoEntry(out var inverseEntry))
+                if (TryCreateUndoEntry(out var inverseEntry))
                 {
                     if (isRedo)
-                    {
                         PushUndoEntry(inverseEntry, "redo inverse", false);
-                    }
                     else
-                    {
                         PushRedoEntry(inverseEntry);
-                    }
                 }
 
-                isRestoringUndo = !keepHistory;
+                isRestoringUndo = true;
                 SetSelectedScreenPosition(entry.Position.X, entry.Position.Y);
                 isRestoringUndo = false;
                 pendingUndoRestore = null;
                 pendingUndoRestoreIsRedo = false;
                 HistoryRestoreVersion++;
-                LogDebug($"Restored HUD position: Node ID {entry.NodeId} ({entry.Name}) to ({entry.Position.X}, {entry.Position.Y}). Undo left: {UndoCount}. Redo left: {RedoCount}.");
+                LogDebug($"{(isRedo ? "Redo" : "Undo")}: restored {FormatUndoEntry(entry)}. Undo left: {UndoCount}. Redo left: {RedoCount}.");
                 return;
             }
 
+            // The target is not selected yet: select it, then finish the restore in ContinuePendingUndoRestore.
             pendingUndoRestore = entry;
             pendingUndoRestoreIsRedo = isRedo;
             pendingUndoRestoreWaitFrames = 0;
 
-            LogDebug($"{(isRedo ? "Redo" : "Undo")} restore: need select {FormatUndoEntry(entry)}.");
-
-            if (SelectHudEditorElementByName(entry.Name))
+            if (TrySelectHudEditorElementByName(entry.Name))
             {
-                LogDebug($"Selected HUD editor addon {entry.Name} for restore.");
+                LogDebug($"{(isRedo ? "Redo" : "Undo")}: selecting {entry.Name} in the HUD editor list.");
             }
-            else if (SelectHudEditorElementById(entry.HudId))
+            else if (!TryClickHudElementOverlay(entry.NodeId))
             {
-                LogDebug($"Selected HUD editor ID {entry.HudId} ({entry.Name}) for restore.");
+                LogDebug($"{(isRedo ? "Redo" : "Undo")}: could not select {entry.Name}.");
             }
-            else if (!string.IsNullOrWhiteSpace(entry.Name))
-            {
-                SelectVisibleHudElementByName(entry.Name);
-            }
-            else if (entry.NodeId >= HudNodeIdMin && entry.NodeId <= HudNodeIdMax)
-            {
-                SelectHudElementByNodeId(entry.NodeId);
-            }
-
-            LogDebug($"Selected HUD element for restore: Node ID {entry.NodeId} ({entry.Name}). Press undo again if it did not move yet.");
         }
 
-        private static bool IsSameHudElement(HudUndoEntry entry, AtkUnitBase* unit, AtkResNode* node)
+        private static bool IsSameHudElement(HudUndoEntry entry, AtkUnitBase* unit)
         {
-            if (entry.HudId != 0 && unit->Id == entry.HudId)
+            if (entry.AddonId != 0 && unit->Id == entry.AddonId)
                 return true;
 
-            return unit->NameString.ToString().Equals(entry.Name, StringComparison.Ordinal);
+            return unit->NameString.Equals(entry.Name, StringComparison.Ordinal);
         }
 
         private static string FormatUndoEntry(HudUndoEntry entry)
-            => $"HudId={entry.HudId}, NodeId={entry.NodeId}, Name={entry.Name}, Pos=({entry.Position.X}, {entry.Position.Y})";
-
-        private static bool TryGetAtkInt(nint valuesPtr, int index, out int result)
-        {
-            result = 0;
-            var value = new Dalamud.Game.NativeWrapper.AtkValuePtr(valuesPtr + (index * sizeof(AtkValue)));
-            try
-            {
-                if (value.GetValue() is int intValue)
-                {
-                    result = intValue;
-                    return true;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-
-            return false;
-        }
-
+            => $"{entry.Name} (addon {entry.AddonId}, node {entry.NodeId}) at ({entry.Position.X}, {entry.Position.Y})";
     }
 }
-

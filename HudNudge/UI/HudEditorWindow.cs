@@ -6,7 +6,7 @@ using HudNudge.Windows.Components;
 
 namespace HudNudge.Windows
 {
-    public unsafe sealed class HudEditorWindow : Window, IDisposable
+    public sealed class HudEditorWindow : Window
     {
         private const float DefaultHeight = 250f;
         private const double SnapPreviewDuration = 0.15;
@@ -17,8 +17,6 @@ namespace HudNudge.Windows
         private const double MoveButtonRepeatDelay = 0.10;
         private const float OffsetX = 0f;
         private const float OffsetY = 4f;
-        private const float LearningHeight = 150f;
-        private const float LearningWindowWidth = 360f;
         private const float MinEditorWindowWidth = 220f;
         private const float MoveColumnWidth = 128f;
         private const float PositionColumnWidth = 210f;
@@ -31,7 +29,6 @@ namespace HudNudge.Windows
         private readonly string[] anchorNames = { "Top left", "Top right", "Bottom left", "Bottom right", "Center" };
 
         private bool wasHudLayoutOpen;
-        private float contentHeight = DefaultHeight;
         private float targetWindowHeight = DefaultHeight;
         private float contentWidth = MinEditorWindowWidth;
         private bool hasWindowPlacement;
@@ -101,28 +98,16 @@ namespace HudNudge.Windows
                 out var selectedName,
                 out var posX,
                 out var posY);
-            var isLearning = hudLayout.IsHudEditorScanActive;
-
-            if (isLearning)
-            {
-                CenterLearningWindow();
-                ImGui.SetWindowSize(new Vector2(LearningWindowWidth, LearningHeight), ImGuiCond.Always);
-                DrawLearningScreen();
-                UpdateContentHeight(LearningHeight);
-
-                var learningWindowWidth = MathF.Max(LearningWindowWidth, ImGui.GetCursorPosX() + ImGui.GetStyle().WindowPadding.X * 2);
-                ImGui.SetWindowSize(new Vector2(learningWindowWidth, contentHeight), ImGuiCond.Always);
-                return;
-            }
-
             UpdateSelectionState(hasSelection, selectedName, posX, posY);
 
-            if (hasSelection && !isLearning) UpdateMovementTimer(posX, posY);
+            if (hasSelection)
+                UpdateMovementTimer(posX, posY);
+
             SuppressSnapAfterHistoryRestore();
 
-            var snapPreview = HandleSnapPreviewAndDelayedSnap(hasSelection && !isLearning);
+            var snapPreview = HandleSnapPreviewAndDelayedSnap(hasSelection);
 
-            if (hasSelection && !isLearning)
+            if (hasSelection)
             {
                 DrawCross(posX, posY, new Vector4(1f, 0.5f, 0.1f, 1f));
                 DrawSnapPreview(snapPreview);
@@ -133,38 +118,8 @@ namespace HudNudge.Windows
             DrawPrimaryControls(hasSelection);
             UpdateContentWidth(GetPrimaryControlsWidth());
             UpdateContentWidth();
-            UpdateContentHeight();
 
             ImGui.SetWindowSize(new Vector2(contentWidth, targetWindowHeight), ImGuiCond.Always);
-        }
-
-        public void Dispose() { }
-
-        private static void CenterLearningWindow()
-        {
-            var viewport = ImGui.GetMainViewport();
-            var windowSize = new Vector2(LearningWindowWidth, LearningHeight);
-            var center = viewport.Pos + (viewport.Size - windowSize) / 2f;
-
-            ImGui.SetWindowPos(center, ImGuiCond.Always);
-        }
-
-        private void DrawLearningScreen()
-        {
-            var current = Math.Clamp(hudLayout.HudEditorScanCurrentId, 0, hudLayout.MaxHudEditorScanId);
-            var max = Math.Max(1, hudLayout.MaxHudEditorScanId);
-            var progress = Math.Clamp(current / (float)max, 0f, 1f);
-            var width = MathF.Max(220f, LearningWindowWidth - ImGui.GetStyle().WindowPadding.X * 2);
-
-            ImGui.Dummy(new Vector2(0, 8));
-            ImGui.TextUnformatted("Learning HUD elements");
-            ImGui.TextDisabled($"Scanning {current}/{max}");
-            ImGui.ProgressBar(progress, new Vector2(width, 18), string.Empty);
-            ImGui.Dummy(new Vector2(0, 8));
-            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width);
-            ImGui.TextWrapped("HudNudge is mapping the HUD editor list.\nThe selected element and native HUD editor are hidden until this finishes.");
-            ImGui.PopTextWrapPos();
-
         }
 
         private void DrawPrimaryControls(bool hasSelection)
@@ -594,12 +549,6 @@ namespace HudNudge.Windows
         {
             positionInputsDirty = false;
             hudLayout.MoveSelected(dx, dy);
-        }
-
-        private void UpdateContentHeight(float minHeight = DefaultHeight)
-        {
-            contentHeight = ImGui.GetCursorPosY() + ImGui.GetStyle().WindowPadding.Y + 6f;
-            contentHeight = MathF.Max(minHeight, contentHeight);
         }
 
         private void UpdateContentWidth()
