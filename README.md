@@ -44,6 +44,17 @@ The on-screen arrow buttons also repeat while held.
 - `/hudnudge debug` opens the debug tools window. Alias: `dev`.
 - `/hudnudge logevents` toggles HUD Layout event logging.
 
+## Research tools
+
+This branch keeps the tools used while building HudNudge. They aren't part of the released plugin.
+
+- `/hudnudge debug` opens the debug window: an element picker and HUD Layout event logging. Note: its picker sends Hud sheet rows, which is wrong for anything past the pet hotbar (see below).
+- `tools/hudtable.py` prints the game's HUD layout table straight from `ffxiv_dx11.exe`: table position, Hud sheet row, flags and addon name. The HUD editor's element list selects by **table position**; the Hud sheet row only matches it for hotbars 1-10 and the pet hotbar.
+
+  ```powershell
+  python tools/hudtable.py "<game folder>\gamefxiv_dx11.exe"
+  ```
+
 ## Installation
 
 Add this URL in Dalamud settings:
