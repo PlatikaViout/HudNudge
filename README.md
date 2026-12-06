@@ -10,7 +10,7 @@ HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to u
 - Tracks undo and redo for HudNudge moves and native HUD Layout drags, with Ctrl+Z and Ctrl+Y.
 - Lets you edit the selected element's position by anchor point: top left, top right, bottom left, bottom right or center. Press Enter in X or Y to apply, or scroll the mouse wheel over them to nudge.
 - Copies one element's position and pastes it onto another, with the buttons or Ctrl+C and Ctrl+V.
-- Snaps a dragged HUD element to nearby HUD elements, the screen center, or both, when you let go. Hold Shift while dragging to snap, or turn on "Snap while dragging" to snap every drag. The snap distance is configurable.
+- Snaps a dragged HUD element to nearby HUD elements, the screen center, or both, once you stop moving it. Hold Shift while dragging to snap, or turn on "Snap while dragging" to snap every drag. The snap distance is configurable.
 - Remembers your step size, anchor and snap settings between sessions.
 
 ## Keyboard shortcuts
@@ -24,7 +24,7 @@ These work while HUD Layout is open, the game window has focus and you're not ty
 | Ctrl+Y | Redo the last undone move. |
 | Ctrl+C | Copy the selected element's position. |
 | Ctrl+V | Move the selected element to the copied position. |
-| Shift (hold) | Snap the element you're dragging when you let go, even when "Snap while dragging" is off. |
+| Shift (hold) | Snap the element you're dragging once you stop moving it, even when "Snap while dragging" is off. |
 
 The on-screen arrow buttons also repeat while held.
 

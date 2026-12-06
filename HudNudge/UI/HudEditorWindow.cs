@@ -14,7 +14,7 @@ namespace HudNudge;
 /// </summary>
 public sealed class HudEditorWindow : Window
 {
-    // A drag snaps once you let go and the element has been still this long (seconds).
+    // A dragged element snaps once it has been still this long (seconds).
     private const double SnapApplyDelay = 0.25;
 
     // How long a snap guide stays up: a preview, so it doesn't flicker, and a snap that was made.
@@ -281,7 +281,7 @@ public sealed class HudEditorWindow : Window
     {
         DrawSectionHeader(
             "Snap",
-            "A dragged element snaps when you let go.\n"
+            "A dragged element snaps once you stop moving it.\n"
             + "Hold Shift while dragging to snap, even when this is off.");
 
         var snapWhileDragging = config.SnapWhileDragging;
@@ -436,8 +436,8 @@ public sealed class HudEditorWindow : Window
 
     /// <summary>
     /// Snapping follows native drags only. While you drag with snapping on (Shift or the setting), a
-    /// guide shows where the element would snap. Once you let go and it has been still for a moment,
-    /// it snaps, once. Shift counts if it was held at any point during the drag.
+    /// guide shows where the element would snap. Once it has been still for a moment, it snaps, once.
+    /// Shift counts if it was held at any point during the drag.
     /// </summary>
     private void UpdateSnap(bool hasSelection)
     {
@@ -454,7 +454,7 @@ public sealed class HudEditorWindow : Window
 
         var now = ImGui.GetTime();
 
-        if (ImGui.IsMouseDown(ImGuiMouseButton.Left) || now - lastMove < SnapApplyDelay)
+        if (now - lastMove < SnapApplyDelay)
         {
             if (snapRequested && hudSnap.FindSelectedSnap(config.SnapDistance, config.SnapMode) is { Found: true } preview)
                 ShowSnapGuide(preview, now + SnapPreviewDuration);
@@ -462,7 +462,7 @@ public sealed class HudEditorWindow : Window
             return;
         }
 
-        // Let go and still: this drag snaps now or not at all.
+        // Still for a moment: this drag snaps now or not at all.
         decidedDragMoveTime = lastMove;
 
         if (!snapRequested)
