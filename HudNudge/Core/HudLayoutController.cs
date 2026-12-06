@@ -19,7 +19,7 @@ namespace HudNudge
         // several frames, so this is a time rather than a frame count.
         private const double SelectTimeout = 1.0;
 
-        // A native move without the mouse ends after the element stays put this long (seconds).
+        // A native drag with no mouse release seen ends after the element stays put this long (seconds).
         private const double DragSettleDelay = 0.35;
 
         public bool IsHudLayoutOpen => Plugin.GameGui.GetAddonByName("_HudLayoutScreen") != nint.Zero;
@@ -650,9 +650,9 @@ namespace HudNudge
         }
 
         /// <summary>
-        /// Records moves made with the native editor (dragging, its own keyboard moves) by watching the
-        /// selected element's overlay. A drag is one step: it ends when the mouse is released or, for
-        /// moves without the mouse, once the element has stayed put for a moment.
+        /// Records drags in the native editor by watching the selected element's overlay. A drag is one
+        /// step: it ends when the mouse is released or, if no release was seen, once the element has
+        /// stayed put for a moment.
         /// </summary>
         private void TrackNativeMoves()
         {

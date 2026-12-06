@@ -18,7 +18,7 @@ namespace HudNudge
         /// <summary>Arrow keys, arrow buttons or typed coordinates.</summary>
         Nudge,
 
-        /// <summary>A drag (or keyboard move) in the native editor.</summary>
+        /// <summary>A move made with the native editor (a drag).</summary>
         Drag,
 
         /// <summary>The snap HudNudge applies after a move: part of that move.</summary>
