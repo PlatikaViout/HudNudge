@@ -52,7 +52,7 @@ This branch keeps the tools used while building HudNudge. They aren't part of th
 - `tools/hudtable.py` prints the game's HUD layout table straight from `ffxiv_dx11.exe`: table position, Hud sheet row, flags and addon name. The HUD editor's element list selects by **table position**; the Hud sheet row only matches it for hotbars 1-10 and the pet hotbar.
 
   ```powershell
-  python tools/hudtable.py "<game folder>\gamefxiv_dx11.exe"
+  python tools/hudtable.py "<game folder>\game\ffxiv_dx11.exe"
   ```
 
 ## Installation
