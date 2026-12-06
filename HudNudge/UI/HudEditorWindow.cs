@@ -18,7 +18,6 @@ namespace HudNudge.Windows
         private const double MoveButtonRepeatDelay = 0.10;
         private const float OffsetX = 0f;
         private const float OffsetY = 4f;
-        private const float MinWindowHeight = 180f;
 
         // Control widths before UI scaling.
         private const float NumberInputWidth = 96f;
@@ -37,7 +36,6 @@ namespace HudNudge.Windows
         private readonly string[] snapModeNames = { "Both", "HUD elements", "Screen center" };
 
         private bool wasHudLayoutOpen;
-        private float targetWindowHeight = MinWindowHeight;
         private bool hasWindowPlacement;
         private Vector2 lastHudLayoutWindowPos;
         private Vector2 lastEditorFollowPos;
@@ -80,7 +78,7 @@ namespace HudNudge.Windows
             anchorIndex = Math.Max(0, Array.IndexOf(anchorKeys, config.Anchor));
             HideExtraTitleBarButtons();
 
-            Flags |= ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollWithMouse;
+            Flags |= ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.AlwaysAutoResize;
         }
 
         private static float Scale => ImGuiHelpers.GlobalScale;
@@ -121,9 +119,6 @@ namespace HudNudge.Windows
 
             DrawTopBar();
             DrawPrimaryControls(hasSelection);
-
-            // Width 0 makes ImGui fit the width to the content; the height follows HUD Layout.
-            ImGui.SetWindowSize(new Vector2(0, targetWindowHeight), ImGuiCond.Always);
         }
 
         private void DrawTopBar()
@@ -173,20 +168,17 @@ namespace HudNudge.Windows
                 "Move",
                 "Moves the selected element by the step size. The arrow keys on your keyboard do the same.");
 
-            if (BeginFormTable("move_form"))
+            var labelWidth = GetLabelWidth("Step");
+            DrawFormLabel("Step", labelWidth);
+            var step = config.MoveStep;
+            ImGui.SetNextItemWidth(NumberInputWidth * Scale);
+            if (ImGui.InputInt("##step", ref step))
             {
-                DrawFormLabel("Step");
-                var step = config.MoveStep;
-                ImGui.SetNextItemWidth(NumberInputWidth * Scale);
-                if (ImGui.InputInt("##step", ref step))
-                {
-                    config.MoveStep = Math.Max(1, step);
-                    config.Save();
-                }
-
-                DrawUnit();
-                ImGui.EndTable();
+                config.MoveStep = Math.Max(1, step);
+                config.Save();
             }
+
+            DrawUnit();
 
             ImGui.BeginDisabled(!hasSelection);
             DrawDpad();
@@ -202,25 +194,22 @@ namespace HudNudge.Windows
 
             ImGui.BeginDisabled(!hasSelection);
 
-            if (BeginFormTable("position_form"))
+            var labelWidth = GetLabelWidth("Anchor", "X", "Y");
+            DrawFormLabel("Anchor", labelWidth);
+            ImGui.SetNextItemWidth(ComboWidth * Scale);
+            if (ImGui.Combo("##anchor", ref anchorIndex, anchorNames, anchorNames.Length))
             {
-                DrawFormLabel("Anchor");
-                ImGui.SetNextItemWidth(ComboWidth * Scale);
-                if (ImGui.Combo("##anchor", ref anchorIndex, anchorNames, anchorNames.Length))
-                {
-                    config.Anchor = anchorKeys[anchorIndex];
-                    config.Save();
-                }
-
-                DrawFormLabel("X");
-                var editingX = DrawCoordinateInput("##x", ref screenXInput, 1, 0);
-
-                DrawFormLabel("Y");
-                var editingY = DrawCoordinateInput("##y", ref screenYInput, 0, 1);
-
-                isEditingPositionInput = editingX || editingY;
-                ImGui.EndTable();
+                config.Anchor = anchorKeys[anchorIndex];
+                config.Save();
             }
+
+            DrawFormLabel("X", labelWidth);
+            var editingX = DrawCoordinateInput("##x", ref screenXInput, 1, 0);
+
+            DrawFormLabel("Y", labelWidth);
+            var editingY = DrawCoordinateInput("##y", ref screenYInput, 0, 1);
+
+            isEditingPositionInput = editingX || editingY;
 
             if (ImGui.Button("Apply"))
                 ApplyPositionInputs();
@@ -289,35 +278,32 @@ namespace HudNudge.Windows
                 config.Save();
             }
 
-            if (BeginFormTable("snap_form"))
+            var labelWidth = GetLabelWidth("Mode", "Distance");
+            DrawFormLabel("Mode", labelWidth);
+            var modeIndex = Math.Max(0, Array.IndexOf(snapModes, config.SnapMode));
+            ImGui.SetNextItemWidth(ComboWidth * Scale);
+            if (ImGui.Combo("##snapMode", ref modeIndex, snapModeNames, snapModeNames.Length))
             {
-                DrawFormLabel("Mode");
-                var modeIndex = Math.Max(0, Array.IndexOf(snapModes, config.SnapMode));
-                ImGui.SetNextItemWidth(ComboWidth * Scale);
-                if (ImGui.Combo("##snapMode", ref modeIndex, snapModeNames, snapModeNames.Length))
-                {
-                    config.SnapMode = snapModes[modeIndex];
-                    config.Save();
-                }
-
-                DrawItemTooltip(
-                    "HUD elements: snap to nearby HUD elements.\n"
-                    + "Screen center: snap to the middle of the screen.\n"
-                    + "Both: snap to either.");
-
-                DrawFormLabel("Distance");
-                var distance = config.SnapDistance;
-                ImGui.SetNextItemWidth(NumberInputWidth * Scale);
-                if (ImGui.InputInt("##snapDistance", ref distance))
-                {
-                    config.SnapDistance = Math.Max(1, distance);
-                    config.Save();
-                }
-
-                DrawItemTooltip("How close an edge has to be before it snaps.");
-                DrawUnit();
-                ImGui.EndTable();
+                config.SnapMode = snapModes[modeIndex];
+                config.Save();
             }
+
+            DrawItemTooltip(
+                "HUD elements: snap to nearby HUD elements.\n"
+                + "Screen center: snap to the middle of the screen.\n"
+                + "Both: snap to either.");
+
+            DrawFormLabel("Distance", labelWidth);
+            var distance = config.SnapDistance;
+            ImGui.SetNextItemWidth(NumberInputWidth * Scale);
+            if (ImGui.InputInt("##snapDistance", ref distance))
+            {
+                config.SnapDistance = Math.Max(1, distance);
+                config.Save();
+            }
+
+            DrawItemTooltip("How close an edge has to be before it snaps.");
+            DrawUnit();
         }
 
         private static void DrawSectionHeader(string title, string help)
@@ -327,24 +313,22 @@ namespace HudNudge.Windows
             ImGuiComponents.HelpMarker(help);
         }
 
-        /// <summary>A two-column table: labels on the left, controls on the right.</summary>
-        private static bool BeginFormTable(string id)
+        /// <summary>Where a section's controls start: past its widest label.</summary>
+        private static float GetLabelWidth(params string[] labels)
         {
-            if (!ImGui.BeginTable(id, 2, ImGuiTableFlags.SizingFixedFit))
-                return false;
+            var width = 0f;
+            foreach (var label in labels)
+                width = MathF.Max(width, ImGui.CalcTextSize(label).X);
 
-            ImGui.TableSetupColumn("Label", ImGuiTableColumnFlags.WidthFixed);
-            ImGui.TableSetupColumn("Control", ImGuiTableColumnFlags.WidthFixed);
-            return true;
+            return width + ImGui.GetStyle().ItemSpacing.X * 2f;
         }
 
-        private static void DrawFormLabel(string label)
+        /// <summary>Draws a label on the left of a new row and moves to where its control goes.</summary>
+        private static void DrawFormLabel(string label, float labelWidth)
         {
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(0);
             ImGui.AlignTextToFramePadding();
             ImGui.TextDisabled(label);
-            ImGui.TableSetColumnIndex(1);
+            ImGui.SameLine(labelWidth);
         }
 
         private static void DrawUnit()
@@ -375,7 +359,6 @@ namespace HudNudge.Windows
                 return;
             }
 
-            targetWindowHeight = MathF.Max(MinWindowHeight, hudSize.Y);
             var followPos = hudPos + new Vector2(hudSize.X + OffsetX, OffsetY);
             var currentPos = ImGui.GetWindowPos();
             var hudLayoutMoved = !hasWindowPlacement || HasMoved(hudPos, lastHudLayoutWindowPos);
@@ -555,35 +538,27 @@ namespace HudNudge.Windows
 
         private void DrawDpad()
         {
-            if (!ImGui.BeginTable("dpad", 3, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.NoPadInnerX))
-                return;
-
-            ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(2, 2) * Scale);
-
-            // Arrow buttons are square, one frame height wide.
-            var cellWidth = ImGui.GetFrameHeight();
-            ImGui.TableSetupColumn("left", ImGuiTableColumnFlags.WidthFixed, cellWidth);
-            ImGui.TableSetupColumn("middle", ImGuiTableColumnFlags.WidthFixed, cellWidth);
-            ImGui.TableSetupColumn("right", ImGuiTableColumnFlags.WidthFixed, cellWidth);
-
+            // Arrow buttons are square, one frame height wide, in a plus shape centered in the column.
+            var size = ImGui.GetFrameHeight();
+            var gap = 2f * Scale;
+            var dpadWidth = size * 3f + gap * 2f;
+            var startX = ImGui.GetCursorPosX() + MathF.Max(0f, (ImGui.GetContentRegionAvail().X - dpadWidth) / 2f);
             var step = config.MoveStep;
 
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(1);
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(gap, gap));
+
+            ImGui.SetCursorPosX(startX + size + gap);
             DrawMoveButton("##up", ImGuiDir.Up, 0, -step);
 
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(0);
+            ImGui.SetCursorPosX(startX);
             DrawMoveButton("##left", ImGuiDir.Left, -step, 0);
-            ImGui.TableSetColumnIndex(2);
+            ImGui.SameLine(0, size + gap * 2f);
             DrawMoveButton("##right", ImGuiDir.Right, step, 0);
 
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(1);
+            ImGui.SetCursorPosX(startX + size + gap);
             DrawMoveButton("##down", ImGuiDir.Down, 0, step);
 
             ImGui.PopStyleVar();
-            ImGui.EndTable();
         }
 
         private void DrawMoveButton(string label, ImGuiDir direction, int dx, int dy)
