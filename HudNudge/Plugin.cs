@@ -1,6 +1,6 @@
-﻿using Dalamud.Bindings.ImGui;
-using Dalamud.Game.Command;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Keys;
+using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
@@ -34,11 +34,11 @@ public sealed class Plugin : IDalamudPlugin
     internal static IKeyState KeyState { get; private set; } = null!;
 
     private readonly WindowSystem windowSystem = new("HudNudge");
-
-    private readonly HudEditorWindow hudEditorWindow;
+    private readonly Configuration configuration;
     private readonly HudLayoutController hudLayout;
+    private readonly HudEditorWindow hudEditorWindow;
 
-    private readonly HoldRepeat movementRepeat = new();
+    private readonly HoldRepeat arrowKeyRepeat = new();
     private bool undoKeysHeld;
     private bool redoKeysHeld;
     private bool copyKeysHeld;
@@ -49,7 +49,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
-        var configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
 
         hudLayout = new HudLayoutController();
         hudEditorWindow = new HudEditorWindow(hudLayout, new HudSnapController(hudLayout), configuration);
@@ -58,7 +58,7 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open the HUD editor."
+            HelpMessage = "Open the HUD Layout editor."
         });
 
         PluginInterface.UiBuilder.Draw += Draw;
@@ -99,7 +99,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         hudLayout.Update();
 
-        if (!ShouldHandleKeyboardMovement())
+        if (!ShouldHandleKeyboard())
             return;
 
         if (HandleHotkey(VirtualKey.Z, ref undoKeysHeld, hudLayout.UndoLastMove)
@@ -108,29 +108,7 @@ public sealed class Plugin : IDalamudPlugin
             || HandleHotkey(VirtualKey.V, ref pasteKeysHeld, hudEditorWindow.PastePosition))
             return;
 
-        var left = IsPhysicalKeyDown(VirtualKey.LEFT);
-        var right = IsPhysicalKeyDown(VirtualKey.RIGHT);
-        var up = IsPhysicalKeyDown(VirtualKey.UP);
-        var down = IsPhysicalKeyDown(VirtualKey.DOWN);
-
-        var anyHeld = left || right || up || down;
-
-        if (anyHeld)
-            BlockGameArrowKeyInput();
-
-        if (!movementRepeat.Update(anyHeld, ImGui.GetTime()))
-            return;
-
-        var step = hudEditorWindow.MoveStep;
-        var dx = 0;
-        var dy = 0;
-
-        if (left) dx -= step;
-        if (right) dx += step;
-        if (up) dy -= step;
-        if (down) dy += step;
-
-        hudLayout.MoveSelected(dx, dy);
+        HandleArrowKeys();
     }
 
     /// <summary>Ctrl plus <paramref name="key"/>: runs <paramref name="action"/> once per press.</summary>
@@ -142,7 +120,8 @@ public sealed class Plugin : IDalamudPlugin
             return false;
         }
 
-        // Keep the game from also acting on the key, such as a camera keybind on V.
+        // Keep the game from also acting on the key, such as a camera keybind on V. The arrow keys do
+        // nothing while a shortcut is held, so they're kept from the game too.
         KeyState[key] = false;
         BlockGameArrowKeyInput();
 
@@ -155,12 +134,38 @@ public sealed class Plugin : IDalamudPlugin
         return true;
     }
 
+    /// <summary>The arrow keys move the selected element by the step size, repeating while held.</summary>
+    private void HandleArrowKeys()
+    {
+        var left = IsPhysicalKeyDown(VirtualKey.LEFT);
+        var right = IsPhysicalKeyDown(VirtualKey.RIGHT);
+        var up = IsPhysicalKeyDown(VirtualKey.UP);
+        var down = IsPhysicalKeyDown(VirtualKey.DOWN);
+        var anyHeld = left || right || up || down;
+
+        if (anyHeld)
+            BlockGameArrowKeyInput();
+
+        if (!arrowKeyRepeat.Update(anyHeld, ImGui.GetTime()))
+            return;
+
+        var step = configuration.MoveStep;
+        var dx = 0;
+        var dy = 0;
+
+        if (left) dx -= step;
+        if (right) dx += step;
+        if (up) dy -= step;
+        if (down) dy += step;
+
+        hudLayout.MoveSelected(dx, dy);
+    }
+
     // The keys are read straight from the keyboard, so only while the game has focus: not while you
-    // type in another window.
-    private bool ShouldHandleKeyboardMovement()
+    // type in another window or an ImGui text field.
+    private bool ShouldHandleKeyboard()
     {
         return hudLayout.IsHudLayoutOpen
-               && hudEditorWindow.IsOpen
                && !ImGui.GetIO().WantTextInput
                && Util.ApplicationIsActivated();
     }

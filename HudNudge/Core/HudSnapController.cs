@@ -1,23 +1,26 @@
-﻿using System;
+using System;
 using System.Numerics;
 
 namespace HudNudge;
 
+/// <summary>What the selected element snaps to.</summary>
 public enum HudSnapMode
 {
     Both,
     Elements,
-    ScreenCenter
+    ScreenCenter,
 }
 
-public readonly record struct HudSnapRect(Vector2 Position, Vector2 Size)
-{
-    /// <summary>A point on the rectangle: (0, 0) is its top left, (1, 1) its bottom right.</summary>
-    public Vector2 Point(Vector2 fraction) => Position + fraction * Size;
-}
-
+/// <summary>
+/// Where the selected element would snap: how far it moves, and the point it lines up with (for the
+/// guide). <see cref="Found"/> is false when nothing is in reach.
+/// </summary>
 public readonly record struct HudSnapResult(bool Found, Vector2 Delta, Vector2 Target);
 
+/// <summary>
+/// Finds where the selected element would snap: to an edge, corner or center of another element, or
+/// to the screen center.
+/// </summary>
 public sealed class HudSnapController
 {
     private static readonly Vector2 TopLeft = new(0, 0);
@@ -51,7 +54,8 @@ public sealed class HudSnapController
         this.hudLayout = hudLayout;
     }
 
-    public HudSnapResult PreviewSelectedSnap(float threshold, HudSnapMode mode)
+    /// <summary>The nearest snap within <paramref name="distance"/> pixels, if any.</summary>
+    public HudSnapResult FindSelectedSnap(float distance, HudSnapMode mode)
     {
         if (!hudLayout.TryGetSelectedBounds(out var selected))
             return default;
@@ -69,7 +73,7 @@ public sealed class HudSnapController
                     var target = other.Point(otherPoint);
                     var delta = target - source;
 
-                    if (MathF.Abs(delta.X) <= threshold && MathF.Abs(delta.Y) <= threshold)
+                    if (MathF.Abs(delta.X) <= distance && MathF.Abs(delta.Y) <= distance)
                         Consider(delta, target, ref bestDistance, ref best);
                 }
             }
@@ -78,11 +82,10 @@ public sealed class HudSnapController
         if (mode is HudSnapMode.Both or HudSnapMode.ScreenCenter)
         {
             // Each axis snaps on its own, so an element can be centered horizontally only.
-            var (width, height) = hudLayout.GetScreenDimensions();
-            var screenCenter = new Vector2(width / 2f, height / 2f);
+            var screenCenter = hudLayout.GetScreenSize() / 2f;
             var delta = screenCenter - selected.Point(Center);
-            var snapX = MathF.Abs(delta.X) <= threshold;
-            var snapY = MathF.Abs(delta.Y) <= threshold;
+            var snapX = MathF.Abs(delta.X) <= distance;
+            var snapY = MathF.Abs(delta.Y) <= distance;
 
             if (snapX || snapY)
                 Consider(new Vector2(snapX ? delta.X : 0, snapY ? delta.Y : 0), screenCenter, ref bestDistance, ref best);

@@ -19,11 +19,26 @@ public enum HudAnchor
     Center,
 }
 
+/// <summary>A rectangle on screen, in pixels: an element's overlay in the HUD editor.</summary>
+public readonly record struct HudRect(Vector2 Position, Vector2 Size)
+{
+    /// <summary>A point on the rectangle: (0, 0) is its top left, (1, 1) its bottom right.</summary>
+    public Vector2 Point(Vector2 fraction) => Position + fraction * Size;
+}
+
+/// <summary>
+/// Works with the game's HUD Layout editor: reads and moves the selected element, selects elements,
+/// and keeps the undo history, including drags made in the editor itself. All of HudNudge's game
+/// memory access is in this class.
+/// </summary>
 public sealed unsafe class HudLayoutController
 {
     private const uint SaveButtonNodeId = 16;
-    private const int HudNodeIdMin = 20000;
-    private const int HudNodeIdMax = 20100;
+
+    // Node ids of the element overlays on the HUD editor screen.
+    private const uint HudNodeIdMin = 20000;
+    private const uint HudNodeIdMax = 20100;
+
     // How long an undo/redo waits for its element to be selected (seconds). Selecting can take
     // several frames, so this is a time rather than a frame count.
     private const double SelectTimeout = 1.0;
@@ -31,20 +46,17 @@ public sealed unsafe class HudLayoutController
     // A native drag with no mouse release seen ends after the element stays put this long (seconds).
     private const double DragSettleDelay = 0.35;
 
-    public bool IsHudLayoutOpen => GetHudLayoutScreen() != null;
-
     private readonly HudUndoHistory history = new();
 
     // HUD editor list ids (positions in the game's HUD layout table) by addon name, read once.
     private Dictionary<string, uint>? hudEditorIdsByAddonName;
     private PendingRestore? pendingRestore;
 
-    // The selected element as last seen, and the start of a native move in progress.
+    // The selected element as last seen, and the start of a native drag in progress.
     private HudElementRef? observedElement;
     private Vector2 observedPosition;
     private Vector2 observedSize;
     private Vector2? dragStart;
-    private double lastDragMoveTime;
 
     private bool wasLeftMouseDown;
     private bool wasHudLayoutOpen;
@@ -53,6 +65,8 @@ public sealed unsafe class HudLayoutController
     // Moves made by undo/redo themselves are not recorded.
     private bool isRestoring;
 
+    public bool IsHudLayoutOpen => GetHudLayoutScreen() != null;
+
     // A step waiting for its element to be selected still counts on its stack.
     public int UndoCount => history.UndoCount + (pendingRestore is { IsRedo: false } ? 1 : 0);
     public int RedoCount => history.RedoCount + (pendingRestore is { IsRedo: true } ? 1 : 0);
@@ -60,7 +74,11 @@ public sealed unsafe class HudLayoutController
     /// <summary>Why the last undo/redo didn't happen, for the editor window; empty otherwise.</summary>
     public string HistoryMessage { get; private set; } = string.Empty;
 
-    public int HistoryRestoreVersion { get; private set; }
+    /// <summary>
+    /// When a native drag last moved the selected element (ImGui time), for snapping; negative infinity
+    /// when there's no drag. Selecting another element, or any move HudNudge makes itself, ends it.
+    /// </summary>
+    public double LastDragMoveTime { get; private set; } = double.NegativeInfinity;
 
     // Shown in /xllog with the log level set to Debug.
     private static void LogDebug(string message) => Plugin.Log.Debug(message);
@@ -89,10 +107,7 @@ public sealed unsafe class HudLayoutController
 
         var screen = GetHudLayoutScreen();
 
-        if (screen == null)
-            return;
-
-        if (!TryGetSelected(screen, out var info, out var unit) || screen->SelectedOverlayNode == null)
+        if (screen == null || !TryGetSelected(screen, out var info, out var unit) || screen->SelectedOverlayNode == null)
             return;
 
         var now = ImGui.GetTime();
@@ -100,20 +115,22 @@ public sealed unsafe class HudLayoutController
         // A native drag still in progress is its own step, before this one.
         FlushDrag(now);
 
-        var hasFrom = TryGetSelectedState(out var element, out var from);
-
         var overlay = &screen->SelectedOverlayNode->AtkResNode;
+        var element = ElementOf(unit);
+        var from = new Vector2(overlay->X, overlay->Y);
+
         overlay->SetPositionFloat(overlay->X + dx, overlay->Y + dy);
         unit->SetPosition((short)(unit->X + dx), (short)(unit->Y + dy));
         MarkChanged(info);
-        ActivateSaveButton();
 
-        if (!hasFrom || !TryGetSelectedState(out _, out var to))
-            return;
+        var to = new Vector2(overlay->X, overlay->Y);
 
-        // Our move, not the native editor's: don't let the tracker record it again.
+        // Our move, not the native editor's: the tracker doesn't record it again, and it isn't
+        // snapped after.
         observedElement = element;
         observedPosition = to;
+        observedSize = Bounds(overlay).Size;
+        LastDragMoveTime = double.NegativeInfinity;
 
         if (!isRestoring)
             Record(new HudMove(element, from, to, kind), now);
@@ -122,15 +139,16 @@ public sealed unsafe class HudLayoutController
     /// <summary>Selects an element like picking it in the HUD editor's element list.</summary>
     private static bool SelectHudEditorElementById(uint hudId)
     {
-        var window = GetHudLayoutCallbackWindow();
+        // The HudLayout addon opens with the editor and handles its list callbacks.
+        var addon = GetAddon<AtkUnitBase>("HudLayout");
 
-        if (window == null)
+        if (addon == null)
             return false;
 
         var values = stackalloc AtkValue[2];
         values[0].SetInt(3);
         values[1].SetInt((int)hudId);
-        window->FireCallback(2, values, true);
+        addon->FireCallback(2, values, true);
         return true;
     }
 
@@ -210,59 +228,60 @@ public sealed unsafe class HudLayoutController
         return true;
     }
 
-    public (int width, int height) GetScreenDimensions()
+    /// <summary>The size of the HUD editor screen, in the same coordinates as the element overlays.</summary>
+    public Vector2 GetScreenSize()
     {
         var screen = GetHudLayoutScreen();
-        if (screen == null || screen->RootNode == null)
-            return (0, 0);
 
-        var scale = screen->RootNode->ScaleX;
-        return (
-                   (int)(screen->RootNode->Width * scale),
-                   (int)(screen->RootNode->Height * scale)
-               );
+        if (screen == null || screen->RootNode == null)
+            return Vector2.Zero;
+
+        return new Vector2(screen->RootNode->Width, screen->RootNode->Height);
     }
 
-    public bool TryGetSelectedScreenPosition(HudAnchor anchor, out string name, out float screenX, out float screenY)
+    /// <summary>The selected element's name, and where its anchor point is on screen.</summary>
+    public bool TryGetSelectedScreenPosition(HudAnchor anchor, out string name, out Vector2 position)
     {
         name = string.Empty;
-        screenX = 0;
-        screenY = 0;
+        position = default;
 
         if (!TryGetSelectedOverlay(out var unit, out var node))
             return false;
 
-        var position = new Vector2(node->X, node->Y) + AnchorOffset(anchor, node);
         name = unit->NameString;
-        (screenX, screenY) = (position.X, position.Y);
+        position = new Vector2(node->X, node->Y) + AnchorOffset(anchor, node);
         return true;
     }
 
-    public bool SetSelectedScreenPosition(float x, float y, HudAnchor anchor = HudAnchor.TopLeft, HudMoveKind kind = HudMoveKind.Nudge)
+    /// <summary>
+    /// Moves the selected element so its anchor point is at <paramref name="position"/>, as a step of
+    /// its own (typed coordinates, a paste).
+    /// </summary>
+    public bool SetSelectedScreenPosition(Vector2 position, HudAnchor anchor)
     {
         if (!TryGetSelectedOverlay(out _, out var node))
             return false;
 
-        var delta = new Vector2(x, y) - AnchorOffset(anchor, node) - new Vector2(node->X, node->Y);
-        MoveSelected((int)MathF.Round(delta.X), (int)MathF.Round(delta.Y), kind);
+        var delta = position - AnchorOffset(anchor, node) - new Vector2(node->X, node->Y);
+        MoveSelected((int)MathF.Round(delta.X), (int)MathF.Round(delta.Y), HudMoveKind.Place);
         return true;
     }
 
-    public bool TryGetSelectedBounds(out HudSnapRect rect)
+    public bool TryGetSelectedBounds(out HudRect bounds)
     {
-        rect = default;
+        bounds = default;
 
         if (!TryGetSelectedOverlay(out _, out var node))
             return false;
 
-        rect = Bounds(node);
+        bounds = Bounds(node);
         return true;
     }
 
     /// <summary>The overlays of the other visible HUD elements: what the selected one can snap to.</summary>
-    public IReadOnlyList<HudSnapRect> GetVisibleHudElementBounds()
+    public IReadOnlyList<HudRect> GetVisibleHudElementBounds()
     {
-        var result = new List<HudSnapRect>();
+        var result = new List<HudRect>();
         var screen = GetHudLayoutScreen();
 
         if (screen == null)
@@ -287,8 +306,10 @@ public sealed unsafe class HudLayoutController
         return result;
     }
 
-    private static HudSnapRect Bounds(AtkResNode* node)
+    private static HudRect Bounds(AtkResNode* node)
         => new(new Vector2(node->X, node->Y), new Vector2(node->Width, node->Height));
+
+    private static HudElementRef ElementOf(AtkUnitBase* unit) => new(unit->Id, unit->NameString);
 
     private static T* GetAddon<T>(string name) where T : unmanaged
         => (T*)Plugin.GameGui.GetAddonByName(name).Address;
@@ -296,12 +317,6 @@ public sealed unsafe class HudLayoutController
     private static AddonHudLayoutScreen* GetHudLayoutScreen() => GetAddon<AddonHudLayoutScreen>("_HudLayoutScreen");
 
     private static AtkUnitBase* GetHudLayoutWindow() => GetAddon<AtkUnitBase>("_HudLayoutWindow");
-
-    private static AtkUnitBase* GetHudLayoutCallbackWindow()
-    {
-        var window = GetAddon<AtkUnitBase>("HudLayout");
-        return window != null ? window : GetHudLayoutWindow();
-    }
 
     private static bool TryGetSelected(
         AddonHudLayoutScreen* screen,
@@ -321,19 +336,17 @@ public sealed unsafe class HudLayoutController
 
         var screen = GetHudLayoutScreen();
 
-        if (screen == null)
-            return false;
-
-        if (!TryGetSelected(screen, out _, out unit))
-            return false;
-
-        if (screen->SelectedOverlayNode == null)
+        if (screen == null || !TryGetSelected(screen, out _, out unit) || screen->SelectedOverlayNode == null)
             return false;
 
         node = &screen->SelectedOverlayNode->AtkResNode;
         return true;
     }
 
+    /// <summary>
+    /// Marks the layout as changed, the way the editor's own drags do: the element counts as moved and
+    /// Save becomes clickable.
+    /// </summary>
     private static void MarkChanged(MoveableAddonInfoStruct* info)
     {
         info->PositionHasChanged = 1;
@@ -342,15 +355,12 @@ public sealed unsafe class HudLayoutController
 
         if (agent != null)
             agent->NeedToSave = true;
-    }
 
-    private static void ActivateSaveButton()
-    {
         var window = GetHudLayoutWindow();
-        var button = window == null ? null : window->GetComponentByNodeId(SaveButtonNodeId);
+        var saveButton = window == null ? null : window->GetComponentByNodeId(SaveButtonNodeId);
 
-        if (button != null)
-            button->SetEnabledState(true);
+        if (saveButton != null)
+            saveButton->SetEnabledState(true);
     }
 
     /// <summary>How far the anchor point is from the overlay's top left corner.</summary>
@@ -414,6 +424,7 @@ public sealed unsafe class HudLayoutController
         pendingRestore = null;
         observedElement = null;
         dragStart = null;
+        LastDragMoveTime = double.NegativeInfinity;
         HistoryMessage = string.Empty;
         LogDebug($"Undo history cleared: {reason}.");
     }
@@ -425,10 +436,7 @@ public sealed unsafe class HudLayoutController
 
         FlushDrag(ImGui.GetTime());
 
-        HudMove move;
-        var taken = isRedo ? history.TryTakeRedo(out move) : history.TryTakeUndo(out move);
-
-        if (!taken)
+        if (!history.TryTake(isRedo, out var move))
             return;
 
         HistoryMessage = string.Empty;
@@ -475,10 +483,11 @@ public sealed unsafe class HudLayoutController
         var target = isRedo ? move.To : move.From;
         bool moved;
 
+        // The history holds overlay positions: the top left corner.
         isRestoring = true;
         try
         {
-            moved = SetSelectedScreenPosition(target.X, target.Y);
+            moved = SetSelectedScreenPosition(target, HudAnchor.TopLeft);
         }
         finally
         {
@@ -496,7 +505,6 @@ public sealed unsafe class HudLayoutController
         }
 
         history.Applied(move, isRedo);
-        HistoryRestoreVersion++;
         LogDebug($"{Verb(isRedo)}: {move}. Undo left: {UndoCount}. Redo left: {RedoCount}.");
     }
 
@@ -510,8 +518,9 @@ public sealed unsafe class HudLayoutController
 
     /// <summary>
     /// Records drags in the native editor by watching the selected element's overlay. A drag is one
-    /// step: it ends when the mouse is released or, if no release was seen, once the element has
-    /// stayed put for a moment.
+    /// step. It ends when the mouse is released (or, if no release was seen, once the element has
+    /// stayed put for a moment), when HudNudge moves the element, when the element is resized, or when
+    /// another element is selected.
     /// </summary>
     private void TrackNativeMoves()
     {
@@ -520,7 +529,7 @@ public sealed unsafe class HudLayoutController
         var mouseReleased = wasLeftMouseDown && !mouseDown;
         wasLeftMouseDown = mouseDown;
 
-        if (!TryGetSelectedState(out var element, out var position) || !TryGetSelectedBounds(out var bounds))
+        if (!TryGetSelectedState(out var element, out var bounds))
         {
             FlushDrag(now);
             observedElement = null;
@@ -531,8 +540,9 @@ public sealed unsafe class HudLayoutController
         {
             FlushDrag(now);
             observedElement = element;
-            observedPosition = position;
+            observedPosition = bounds.Position;
             observedSize = bounds.Size;
+            LastDragMoveTime = double.NegativeInfinity;
             return;
         }
 
@@ -540,7 +550,7 @@ public sealed unsafe class HudLayoutController
         // observed position themselves, in MoveSelected.)
         if (pendingRestore != null)
         {
-            observedPosition = position;
+            observedPosition = bounds.Position;
             observedSize = bounds.Size;
             return;
         }
@@ -550,19 +560,19 @@ public sealed unsafe class HudLayoutController
         if (bounds.Size != observedSize)
         {
             FlushDrag(now);
-            observedPosition = position;
+            observedPosition = bounds.Position;
             observedSize = bounds.Size;
             return;
         }
 
-        if (Vector2.DistanceSquared(observedPosition, position) >= 0.01f)
+        if (Vector2.DistanceSquared(observedPosition, bounds.Position) >= 0.01f)
         {
             dragStart ??= observedPosition;
-            lastDragMoveTime = now;
-            observedPosition = position;
+            LastDragMoveTime = now;
+            observedPosition = bounds.Position;
         }
 
-        if (dragStart.HasValue && (mouseReleased || (!mouseDown && now - lastDragMoveTime >= DragSettleDelay)))
+        if (dragStart.HasValue && (mouseReleased || (!mouseDown && now - LastDragMoveTime >= DragSettleDelay)))
             FlushDrag(now);
     }
 
@@ -590,16 +600,16 @@ public sealed unsafe class HudLayoutController
     private static bool IsSelected(HudElementRef element)
         => TryGetSelectedState(out var selected, out _) && selected.IsSame(element);
 
-    private static bool TryGetSelectedState(out HudElementRef element, out Vector2 position)
+    private static bool TryGetSelectedState(out HudElementRef element, out HudRect bounds)
     {
         element = default;
-        position = default;
+        bounds = default;
 
         if (!TryGetSelectedOverlay(out var unit, out var node))
             return false;
 
-        element = new HudElementRef(unit->Id, unit->NameString);
-        position = new Vector2(node->X, node->Y);
+        element = ElementOf(unit);
+        bounds = Bounds(node);
         return true;
     }
 

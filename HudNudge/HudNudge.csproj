@@ -6,7 +6,5 @@
         <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
         <IsPackable>false</IsPackable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <RootNamespace>HudNudge</RootNamespace>
-        <AssemblyName>HudNudge</AssemblyName>
     </PropertyGroup>
 </Project>
