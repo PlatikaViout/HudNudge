@@ -146,6 +146,8 @@ public unsafe sealed class Plugin : IDalamudPlugin
             return false;
         }
 
+        // Keep the game from also acting on the key, such as a camera keybind on V.
+        KeyState[key] = false;
         BlockGameArrowKeyInput();
 
         if (!held)
