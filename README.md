@@ -1,6 +1,6 @@
 # HudNudge
 
-HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to use without replacing vanilla HUD editing. It adds snapping, undo/redo, precise coordinate placement, and pixel placement with arrow buttons or keyboard arrow keys.
+HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to use without replacing vanilla HUD editing. It adds snapping, undo/redo, precise coordinate placement, pixel nudging and keyboard shortcuts.
 
 ## Features
 

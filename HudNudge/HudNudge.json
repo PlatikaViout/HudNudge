@@ -2,7 +2,7 @@
     "Name": "Plati's HudNudge",
     "Author": "Plati",
     "Punchline": "Precise vanilla HUD editing.",
-    "Description": "Enhances the vanilla HUD Layout editor without replacing it, adding snapping, undo/redo, precise coordinate placement, and pixel nudging with arrow buttons or keyboard arrow keys.",
+    "Description": "Enhances the vanilla HUD Layout editor without replacing it, adding snapping, undo/redo, precise coordinate placement, pixel nudging and keyboard shortcuts.",
     "IconUrl": "https://raw.githubusercontent.com/PlatikaViout/HudNudge/main/Data/hudnudge.png",
     "RepoUrl": "https://github.com/PlatikaViout/HudNudge",
     "ApplicableVersion": "any",
