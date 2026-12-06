@@ -11,8 +11,7 @@ public sealed class Configuration : IPluginConfiguration
 
     public int MoveStep { get; set; } = 10;
 
-    /// <summary>The anchor's key, such as "TopLeft".</summary>
-    public string Anchor { get; set; } = "TopLeft";
+    public HudAnchor Anchor { get; set; } = HudAnchor.TopLeft;
 
     public bool SnapWhileDragging { get; set; }
 
