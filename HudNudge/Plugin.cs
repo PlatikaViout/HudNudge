@@ -5,13 +5,14 @@ using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using Dalamud.Utility;
 using HudNudge.Windows;
 using System;
 using System.Runtime.InteropServices;
 
 namespace HudNudge;
 
-public unsafe sealed class Plugin : IDalamudPlugin
+public sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/hudnudge";
 
@@ -35,11 +36,8 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     public readonly WindowSystem WindowSystem = new("HudNudge");
 
-    internal Configuration Configuration { get; }
-
     private readonly HudEditorWindow hudEditorWindow;
     private readonly HudLayoutController hudLayout;
-    private readonly HudSnapController hudSnap;
 
     private readonly HoldRepeat movementRepeat = new();
     private bool undoKeysHeld;
@@ -52,11 +50,10 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
-        Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        var configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
 
         hudLayout = new HudLayoutController();
-        hudSnap = new HudSnapController(hudLayout);
-        hudEditorWindow = new HudEditorWindow(hudLayout, hudSnap, Configuration);
+        hudEditorWindow = new HudEditorWindow(hudLayout, new HudSnapController(hudLayout), configuration);
 
         WindowSystem.AddWindow(hudEditorWindow);
 
@@ -159,11 +156,14 @@ public unsafe sealed class Plugin : IDalamudPlugin
         return true;
     }
 
+    // The keys are read straight from the keyboard, so only while the game has focus: not while you
+    // type in another window.
     private bool ShouldHandleKeyboardMovement()
     {
         return hudLayout.IsHudLayoutOpen
                && hudEditorWindow.IsOpen
-               && !ImGui.GetIO().WantTextInput;
+               && !ImGui.GetIO().WantTextInput
+               && Util.ApplicationIsActivated();
     }
 
     private static void BlockGameArrowKeyInput()
