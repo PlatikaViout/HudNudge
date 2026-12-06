@@ -37,6 +37,7 @@ namespace HudNudge
 
         private bool wasLeftMouseDown;
         private bool wasHudLayoutOpen;
+        private int? lastHudLayout;
 
         // Moves made by undo/redo themselves are not recorded.
         private bool isRestoring;
@@ -357,19 +358,26 @@ namespace HudNudge
         }
 
         /// <summary>
-        /// Once per frame. Starts a fresh history each time the HUD editor opens (closing it saves or
-        /// discards the changes, so old steps no longer match), finishes a pending undo/redo, and
-        /// records moves made with the native editor.
+        /// Once per frame. Starts a fresh history each time the HUD editor opens or switches to another
+        /// layout (both save or discard the changes, so old steps no longer match), finishes a pending
+        /// undo/redo, and records moves made with the native editor.
         /// </summary>
         public void Update()
         {
             var isOpen = IsHudLayoutOpen;
+            var layout = GetCurrentHudLayout();
 
             if (isOpen != wasHudLayoutOpen)
             {
                 wasHudLayoutOpen = isOpen;
                 ResetHistory(isOpen ? "HUD editor opened" : "HUD editor closed");
             }
+            else if (isOpen && layout != lastHudLayout)
+            {
+                ResetHistory($"switched to HUD layout {layout + 1}");
+            }
+
+            lastHudLayout = layout;
 
             if (!isOpen)
                 return;
@@ -379,6 +387,13 @@ namespace HudNudge
         }
 
         public void UndoLastMove() => StartRestore(false);
+
+        /// <summary>The active HUD layout (0-3), or null if it can't be read.</summary>
+        private static int? GetCurrentHudLayout()
+        {
+            var config = AddonConfig.Instance();
+            return config == null || config->ActiveDataSet == null ? null : config->ActiveDataSet->CurrentHudLayout;
+        }
 
         public void RedoLastMove() => StartRestore(true);
 
