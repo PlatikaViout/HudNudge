@@ -13,8 +13,6 @@ namespace HudNudge
         private const uint SaveButtonNodeId = 16;
         private const int HudNodeIdMin = 20000;
         private const int HudNodeIdMax = 20100;
-        private const int MinSnapNodeSize = 20;
-
         // How long an undo/redo waits for its element to be selected (seconds). Selecting can take
         // several frames, so this is a time rather than a frame count.
         private const double SelectTimeout = 1.0;
@@ -517,8 +515,6 @@ namespace HudNudge
         private static bool IsVisibleHudElement(AtkResNode* node)
         {
             return node->IsVisible()
-                   && node->Width > MinSnapNodeSize
-                   && node->Height > MinSnapNodeSize
                    && node->NodeId >= HudNodeIdMin
                    && node->NodeId <= HudNodeIdMax;
         }
