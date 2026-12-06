@@ -1,6 +1,4 @@
 ﻿using Dalamud.Bindings.ImGui;
-using Dalamud.Game.Addon.Lifecycle;
-using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Command;
 using Dalamud.Game.ClientState.Keys;
 using Dalamud.Interface.Windowing;
@@ -35,14 +33,10 @@ public unsafe sealed class Plugin : IDalamudPlugin
     internal static IPluginLog Log { get; private set; } = null!;
 
     [PluginService]
-    internal static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
-
-    [PluginService]
     internal static IKeyState KeyState { get; private set; } = null!;
 
     public readonly WindowSystem WindowSystem = new("HudNudge");
 
-    private readonly HudDebugWindow hudDebugWindow;
     private readonly HudEditorWindow hudEditorWindow;
     private readonly HudLayoutController hudLayout;
     private readonly HudSnapController hudSnap;
@@ -51,42 +45,17 @@ public unsafe sealed class Plugin : IDalamudPlugin
     private bool undoKeysHeld;
     private bool redoKeysHeld;
     private double lastMovementTime;
-    private bool logHudLayoutEvents;
-
-    private const uint MouseEventLeftDown = 0x0002;
-    private const uint MouseEventLeftUp = 0x0004;
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out Point point);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetCursorPos(int x, int y);
-
-    [DllImport("user32.dll")]
-    private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Point
-    {
-        public int X;
-        public int Y;
-    }
 
     public Plugin()
     {
         hudLayout = new HudLayoutController();
         hudSnap = new HudSnapController(hudLayout);
         hudEditorWindow = new HudEditorWindow(hudLayout, hudSnap);
-        hudDebugWindow = new HudDebugWindow(
-            hudLayout,
-            () => logHudLayoutEvents,
-            value => logHudLayoutEvents = value);
 
         WindowSystem.AddWindow(hudEditorWindow);
-        WindowSystem.AddWindow(hudDebugWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -96,12 +65,10 @@ public unsafe sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw += Draw;
         PluginInterface.UiBuilder.OpenMainUi += OpenHudLayoutEditor;
         Framework.Update += OnFrameworkUpdate;
-        AddonLifecycle.RegisterListener(AddonEvent.PostReceiveEvent, "_HudLayoutScreen", OnHudLayoutReceiveEvent);
     }
 
     public void Dispose()
     {
-        AddonLifecycle.UnregisterListener(AddonEvent.PostReceiveEvent, "_HudLayoutScreen", OnHudLayoutReceiveEvent);
         Framework.Update -= OnFrameworkUpdate;
         PluginInterface.UiBuilder.OpenMainUi -= OpenHudLayoutEditor;
         PluginInterface.UiBuilder.Draw -= Draw;
@@ -112,15 +79,6 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     private static bool IsPhysicalKeyDown(VirtualKey key)
         => (GetAsyncKeyState((int)key) & 0x8000) != 0;
-
-    internal static void ClickScreenPosition(int x, int y)
-    {
-        GetCursorPos(out var originalPosition);
-        SetCursorPos(x, y);
-        mouse_event(MouseEventLeftDown, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(MouseEventLeftUp, 0, 0, 0, UIntPtr.Zero);
-        SetCursorPos(originalPosition.X, originalPosition.Y);
-    }
 
     private void Draw()
     {
@@ -144,34 +102,7 @@ public unsafe sealed class Plugin : IDalamudPlugin
             return;
         }
 
-        if (args.Equals("dev", StringComparison.OrdinalIgnoreCase)
-            || args.Equals("debug", StringComparison.OrdinalIgnoreCase))
-        {
-            hudDebugWindow.Toggle();
-            return;
-        }
-
-        if (args.Equals("logevents", StringComparison.OrdinalIgnoreCase))
-        {
-            logHudLayoutEvents = !logHudLayoutEvents;
-            Log.Information($"HUD layout event logging {(logHudLayoutEvents ? "enabled" : "disabled")}.");
-            return;
-        }
-
         hudLayout.HandleCommand(args);
-    }
-
-    private void OnHudLayoutReceiveEvent(AddonEvent type, AddonArgs args)
-    {
-        if (!logHudLayoutEvents || args is not AddonReceiveEventArgs eventArgs)
-            return;
-
-        var selectedNodeId = hudLayout.TryGetSelectedNodeId(out var nodeId)
-                                 ? nodeId.ToString()
-                                 : "none";
-
-        Log.Information(
-            $"HUD layout event: Type={eventArgs.AtkEventType}, Param={eventArgs.EventParam}, SelectedNode={selectedNodeId}");
     }
 
     private void OnFrameworkUpdate(IFramework framework)

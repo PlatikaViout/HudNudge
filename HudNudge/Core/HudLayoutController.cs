@@ -8,12 +8,6 @@ using System.Numerics;
 
 namespace HudNudge
 {
-    /// <summary>
-    /// An entry of the game's HUD layout table: the addon, its Hud sheet row, and its position in the
-    /// table. One of the two numbers is the id the HUD editor list selects it by.
-    /// </summary>
-    public readonly record struct HudEditorElement(uint Id, string AddonName, int TableIndex);
-
     public unsafe sealed class HudLayoutController
     {
         private const uint SaveButtonNodeId = 16;
@@ -21,9 +15,9 @@ namespace HudNudge
         private const int HudNodeIdMax = 20100;
         private const int MinSnapNodeSize = 20;
 
-        // How long to wait for a selection to show before trying the next way.
-        private const int ListSelectWaitFrames = 8;
-        private const int ClickSelectWaitFrames = 12;
+        // How long an undo/redo waits for its element to be selected (seconds). Selecting can take
+        // several frames, so this is a time rather than a frame count.
+        private const double SelectTimeout = 1.0;
 
         // A native move without the mouse ends after the element stays put this long (seconds).
         private const double DragSettleDelay = 0.35;
@@ -31,11 +25,9 @@ namespace HudNudge
         public bool IsHudLayoutOpen => Plugin.GameGui.GetAddonByName("_HudLayoutScreen") != nint.Zero;
 
         private readonly HudUndoHistory history = new();
-        private List<HudEditorElement>? hudEditorElements;
-        private Dictionary<string, HudEditorElement>? hudEditorElementsByName;
 
-        // Which id the HUD editor list turned out to select by (ListRowId until seen otherwise).
-        private SelectMethod listIdMethod = SelectMethod.ListRowId;
+        // HUD editor list ids (positions in the game's HUD layout table) by addon name, read once.
+        private Dictionary<string, uint>? hudEditorIdsByAddonName;
         private PendingRestore? pendingRestore;
 
         // The selected element as last seen, and the start of a native move in progress.
@@ -57,27 +49,10 @@ namespace HudNudge
         /// <summary>Why the last undo/redo didn't happen, for the editor window; empty otherwise.</summary>
         public string HistoryMessage { get; private set; } = string.Empty;
 
-        public bool LogHudNudgeDebugActions { get; set; }
         public int HistoryRestoreVersion { get; private set; }
 
-        /// <summary>
-        /// HUD editor list entries, read once from the game's static HUD layout addon table.
-        /// The editor's list IDs are the rows of the Hud sheet, which this table maps to addon names.
-        /// </summary>
-        public IReadOnlyList<HudEditorElement> HudEditorElements
-        {
-            get
-            {
-                EnsureHudEditorElements();
-                return hudEditorElements!;
-            }
-        }
-
-        private void LogDebug(string message)
-        {
-            if (LogHudNudgeDebugActions)
-                Plugin.Log.Information(message);
-        }
+        // Shown in /xllog with the log level set to Debug.
+        private static void LogDebug(string message) => Plugin.Log.Debug(message);
 
         public void OpenHudLayoutEditor()
         {
@@ -187,7 +162,8 @@ namespace HudNudge
             window->FireCallbackInt(8);
         }
 
-        public bool SelectHudEditorElementById(uint hudId)
+        /// <summary>Selects an element like picking it in the HUD editor's element list.</summary>
+        private static bool SelectHudEditorElementById(uint hudId)
         {
             var window = GetHudLayoutCallbackWindow();
 
@@ -201,54 +177,50 @@ namespace HudNudge
             return true;
         }
 
-        private bool TryGetHudEditorElement(string addonName, out HudEditorElement element)
+        /// <summary>
+        /// The HUD editor list id of an addon: its position in the game's static HUD layout table.
+        /// (Not its Hud sheet row, which the table also holds: the two only match for the first entries,
+        /// hotbars 1-10 and the pet hotbar. Checked against the table in the game executable.)
+        /// </summary>
+        private bool TryGetHudEditorId(string addonName, out uint hudId)
         {
-            EnsureHudEditorElements();
-            return hudEditorElementsByName!.TryGetValue(addonName, out element);
+            if (hudEditorIdsByAddonName == null)
+                hudEditorIdsByAddonName = ReadHudEditorIds();
+
+            return hudEditorIdsByAddonName.TryGetValue(addonName, out hudId);
         }
 
-        private void EnsureHudEditorElements()
+        private static Dictionary<string, uint> ReadHudEditorIds()
         {
-            if (hudEditorElements != null)
-                return;
-
-            hudEditorElements = new List<HudEditorElement>();
-            hudEditorElementsByName = new Dictionary<string, HudEditorElement>(StringComparer.Ordinal);
+            var ids = new Dictionary<string, uint>(StringComparer.Ordinal);
 
             try
             {
                 if (HudLayoutAddon.GetArrayPointer() == null)
                 {
-                    Plugin.Log.Warning("HUD layout addon table is not available; undo/redo will select elements by clicking them.");
-                    return;
+                    Plugin.Log.Warning("HUD layout addon table is not available; undo/redo can't select elements.");
+                    return ids;
                 }
 
                 var table = HudLayoutAddon.GetSpan();
 
                 for (var i = 0; i < table.Length; i++)
                 {
-                    ref readonly var entry = ref table[i];
-
-                    if (!entry.AddonName.HasValue)
+                    if (!table[i].AddonName.HasValue)
                         continue;
 
-                    var name = entry.AddonName.ToString();
-                    var element = new HudEditorElement(entry.HudRowId, name, i);
+                    var name = table[i].AddonName.ToString();
 
-                    if (string.IsNullOrWhiteSpace(name) || !hudEditorElementsByName.TryAdd(name, element))
-                        continue;
-
-                    hudEditorElements.Add(element);
+                    if (!string.IsNullOrWhiteSpace(name))
+                        ids.TryAdd(name, (uint)i);
                 }
-
-                hudEditorElements.Sort((a, b) => a.Id != b.Id
-                                                      ? a.Id.CompareTo(b.Id)
-                                                      : string.CompareOrdinal(a.AddonName, b.AddonName));
             }
             catch (Exception ex)
             {
                 Plugin.Log.Warning(ex, "Failed to read the HUD layout addon table.");
             }
+
+            return ids;
         }
 
         public bool TryGetHudLayoutWindowBounds(out Vector2 pos, out Vector2 size)
@@ -345,17 +317,6 @@ namespace HudNudge
                 node->Width,
                 node->Height);
 
-            return true;
-        }
-
-        public bool TryGetSelectedNodeId(out uint nodeId)
-        {
-            nodeId = 0;
-
-            if (!TryGetSelectedOverlay(out _, out var node))
-                return false;
-
-            nodeId = node->NodeId;
             return true;
         }
 
@@ -515,17 +476,17 @@ namespace HudNudge
             }
         }
 
-        private static AtkResNode* FindNode(AtkResNode* node, uint id, bool visibleHudElementOnly = false)
+        private static AtkResNode* FindNode(AtkResNode* node, uint id)
         {
             if (node == null)
                 return null;
 
-            if (node->NodeId == id && (!visibleHudElementOnly || IsVisibleHudElement(node)))
+            if (node->NodeId == id)
                 return node;
 
             for (var child = node->ChildNode; child != null; child = child->PrevSiblingNode)
             {
-                var found = FindNode(child, id, visibleHudElementOnly);
+                var found = FindNode(child, id);
 
                 if (found != null)
                     return found;
@@ -560,33 +521,6 @@ namespace HudNudge
                    && node->Height > MinSnapNodeSize
                    && node->NodeId >= HudNodeIdMin
                    && node->NodeId <= HudNodeIdMax;
-        }
-
-        /// <summary>
-        /// Fallback selection for elements missing from the HUD layout addon table:
-        /// clicks the center of the element's overlay in the HUD layout screen.
-        /// </summary>
-        private bool TryClickHudElementOverlay(uint nodeId)
-        {
-            if (nodeId < HudNodeIdMin || nodeId > HudNodeIdMax)
-                return false;
-
-            var screen = GetHudLayoutScreen();
-
-            if (screen == null || screen->RootNode == null)
-                return false;
-
-            var node = FindNode(screen->RootNode, nodeId, true);
-
-            if (node == null)
-                return false;
-
-            var centerX = (int)MathF.Round(node->X + node->Width / 2f);
-            var centerY = (int)MathF.Round(node->Y + node->Height / 2f);
-
-            Plugin.ClickScreenPosition(centerX, centerY);
-            LogDebug($"Clicked HUD overlay node {nodeId} at ({centerX}, {centerY}).");
-            return true;
         }
 
         /// <summary>
@@ -647,67 +581,14 @@ namespace HudNudge
             }
 
             // Select the element first; ContinuePendingRestore applies the move once it is selected.
-            pendingRestore = new PendingRestore(move, isRedo, BuildSelectAttempts(move.Element));
-            NextSelectAttempt();
-        }
-
-        /// <summary>
-        /// Ways to select an element, best first. The HUD editor list is told which entry to select with
-        /// an id. The game's HUD layout table has two candidates for that id (its Hud sheet row and its
-        /// position in the table); whichever is seen to work is tried first from then on. Clicking the
-        /// element's overlay comes last, as it only works when the element is visible and not covered.
-        /// </summary>
-        private Queue<SelectAttempt> BuildSelectAttempts(HudElementRef element)
-        {
-            var attempts = new List<SelectAttempt>();
-
-            if (TryGetHudEditorElement(element.Name, out var listEntry))
+            if (!TryGetHudEditorId(move.Element.Name, out var hudId) || !SelectHudEditorElementById(hudId))
             {
-                var byRow = new SelectAttempt(SelectMethod.ListRowId, listEntry.Id);
-                var byIndex = new SelectAttempt(SelectMethod.ListTableIndex, (uint)listEntry.TableIndex);
-
-                if (byRow.Value == byIndex.Value)
-                {
-                    attempts.Add(byRow);
-                }
-                else if (listIdMethod == SelectMethod.ListTableIndex)
-                {
-                    attempts.Add(byIndex);
-                    attempts.Add(byRow);
-                }
-                else
-                {
-                    attempts.Add(byRow);
-                    attempts.Add(byIndex);
-                }
+                FailRestore(move, isRedo);
+                return;
             }
 
-            attempts.Add(new SelectAttempt(SelectMethod.ClickOverlay, element.NodeId));
-            return new Queue<SelectAttempt>(attempts);
-        }
-
-        private void NextSelectAttempt()
-        {
-            var pending = pendingRestore!;
-
-            while (pending.Attempts.Count > 0)
-            {
-                var attempt = pending.Attempts.Dequeue();
-                pending.Current = attempt;
-                pending.Frames = 0;
-
-                var fired = attempt.Method == SelectMethod.ClickOverlay
-                                ? TryClickHudElementOverlay(attempt.Value)
-                                : SelectHudEditorElementById(attempt.Value);
-
-                if (fired)
-                {
-                    LogDebug($"{Verb(pending.IsRedo)}: selecting {pending.Move.Element.Name} ({attempt}).");
-                    return;
-                }
-            }
-
-            FailRestore();
+            pendingRestore = new PendingRestore(move, isRedo, Dalamud.Bindings.ImGui.ImGui.GetTime());
+            LogDebug($"{Verb(isRedo)}: selecting {move.Element.Name} (list id {hudId}).");
         }
 
         private void ContinuePendingRestore()
@@ -717,31 +598,17 @@ namespace HudNudge
 
             if (IsSelected(pending.Move.Element))
             {
-                LearnListIdMethod(pending.Current);
                 Apply(pending.Move, pending.IsRedo);
                 return;
             }
 
-            pending.Frames++;
-
-            var wait = pending.Current.Method == SelectMethod.ClickOverlay ? ClickSelectWaitFrames : ListSelectWaitFrames;
-
-            if (pending.Frames < wait)
+            if (Dalamud.Bindings.ImGui.ImGui.GetTime() - pending.StartTime < SelectTimeout)
                 return;
 
             var selected = TryGetSelectedState(out var other, out _) ? other.Name : "nothing";
-            LogDebug($"{Verb(pending.IsRedo)}: {pending.Current} selected {selected}, not {pending.Move.Element.Name}.");
-            NextSelectAttempt();
-        }
-
-        /// <summary>Remembers which list id worked, so it is tried first next time.</summary>
-        private void LearnListIdMethod(SelectAttempt attempt)
-        {
-            if (attempt.Method == SelectMethod.ClickOverlay || attempt.Method == listIdMethod)
-                return;
-
-            listIdMethod = attempt.Method;
-            Plugin.Log.Information($"HUD editor list selects by {(attempt.Method == SelectMethod.ListRowId ? "Hud sheet row" : "HUD layout table position")}.");
+            LogDebug($"{Verb(pending.IsRedo)}: {selected} is selected, not {pending.Move.Element.Name}.");
+            pendingRestore = null;
+            FailRestore(pending.Move, pending.IsRedo);
         }
 
         private void Apply(HudMove move, bool isRedo)
@@ -775,14 +642,11 @@ namespace HudNudge
         }
 
         /// <summary>The element could not be selected: the step stays in the history for another try.</summary>
-        private void FailRestore()
+        private void FailRestore(HudMove move, bool isRedo)
         {
-            var pending = pendingRestore!;
-            pendingRestore = null;
-            history.Return(pending.Move, pending.IsRedo);
-
-            HistoryMessage = $"Couldn't select {pending.Move.Element.Name}. Select it, then press {Verb(pending.IsRedo)} again.";
-            Plugin.Log.Warning($"{Verb(pending.IsRedo)}: could not select {pending.Move.Element}.");
+            history.Return(move, isRedo);
+            HistoryMessage = $"Couldn't select {move.Element.Name}. Select it, then press {Verb(isRedo)} again.";
+            Plugin.Log.Warning($"{Verb(isRedo)}: could not select {move.Element}.");
         }
 
         /// <summary>
@@ -863,37 +727,13 @@ namespace HudNudge
             if (!TryGetSelectedOverlay(out var unit, out var node))
                 return false;
 
-            element = new HudElementRef(unit->Id, unit->NameString, node->NodeId);
+            element = new HudElementRef(unit->Id, unit->NameString);
             position = new Vector2(node->X, node->Y);
             return true;
         }
 
         private static string Verb(bool isRedo) => isRedo ? "Redo" : "Undo";
 
-        private enum SelectMethod
-        {
-            ListRowId,
-            ListTableIndex,
-            ClickOverlay,
-        }
-
-        private readonly record struct SelectAttempt(SelectMethod Method, uint Value)
-        {
-            public override string ToString() => Method switch
-            {
-                SelectMethod.ListRowId => $"list id {Value} (Hud row)",
-                SelectMethod.ListTableIndex => $"list id {Value} (table position)",
-                _ => $"click on overlay node {Value}",
-            };
-        }
-
-        private sealed class PendingRestore(HudMove move, bool isRedo, Queue<SelectAttempt> attempts)
-        {
-            public HudMove Move { get; } = move;
-            public bool IsRedo { get; } = isRedo;
-            public Queue<SelectAttempt> Attempts { get; } = attempts;
-            public SelectAttempt Current { get; set; }
-            public int Frames { get; set; }
-        }
+        private sealed record PendingRestore(HudMove Move, bool IsRedo, double StartTime);
     }
 }

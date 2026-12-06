@@ -12,7 +12,6 @@ HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to u
 - Lets you edit the selected element position by anchor point: top left, top right, bottom left, bottom right or center.
 - Snaps HUD elements to nearby HUD elements, the screen center, or both, within a configurable distance.
 - Temporarily enables snapping with Shift, or keeps snapping enabled while dragging.
-- Includes debug tools for HUD element selection and HUD Layout event logging.
 
 ## Keyboard shortcuts
 
@@ -30,7 +29,7 @@ The on-screen arrow buttons also repeat while held.
 ## Undo and redo
 
 - Each step is one move of one element: a drag, a burst of arrow-key or arrow-button nudges, or typed coordinates. A snap belongs to the move before it.
-- Undo/redo first selects the moved element, through the native HUD editor list, or by clicking it when the list can't. If it can't be selected, the step stays in the history and the editor window says so; select the element yourself and press Undo again.
+- Undo/redo first selects the moved element through the native HUD editor list. If it can't be selected, the step stays in the history and the editor window says so; select the element yourself and press Undo again.
 - The history starts fresh every time HUD Layout opens, because closing it saves or discards the changes.
 
 ## Commands
@@ -41,8 +40,10 @@ The on-screen arrow buttons also repeat while held.
 - `/hudnudge redo` reapplies the last undone movement.
 - `/hudnudge move <dx> <dy>` moves the selected HUD element by a pixel delta. Alias: `delta`.
 - `/hudnudge position <x> <y>` places the selected HUD element at absolute top-left screen coordinates. Aliases: `pos`, `set`.
-- `/hudnudge debug` opens the debug tools window. Alias: `dev`.
-- `/hudnudge logevents` toggles HUD Layout event logging.
+
+## Research tools
+
+The debug window used while building HudNudge (HUD element picker and HUD Layout event logging) is on the [`research` branch](https://github.com/PlatikaViout/HudNudge/tree/research). It isn't part of the released plugin.
 
 ## Installation
 

@@ -4,13 +4,13 @@ using System.Numerics;
 
 namespace HudNudge
 {
-    /// <summary>The HUD element a move belongs to: the addon's id and name, and its overlay node in the HUD editor.</summary>
-    public readonly record struct HudElementRef(ushort AddonId, string Name, uint NodeId)
+    /// <summary>The HUD element a move belongs to: its addon's id and name.</summary>
+    public readonly record struct HudElementRef(ushort AddonId, string Name)
     {
         public bool IsSame(HudElementRef other)
             => (AddonId != 0 && AddonId == other.AddonId) || Name.Equals(other.Name, StringComparison.Ordinal);
 
-        public override string ToString() => $"{Name} (addon {AddonId}, node {NodeId})";
+        public override string ToString() => $"{Name} (addon {AddonId})";
     }
 
     public enum HudMoveKind
