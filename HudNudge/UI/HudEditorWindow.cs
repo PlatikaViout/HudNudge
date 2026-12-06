@@ -1,42 +1,44 @@
 ﻿using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Components;
+using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
 using System;
 using System.Numerics;
-using HudNudge.Windows.Components;
 
 namespace HudNudge.Windows
 {
     public sealed class HudEditorWindow : Window
     {
-        private const float DefaultHeight = 250f;
         private const double SnapPreviewDuration = 0.15;
         private const double SnapGuideDuration = 0.45;
         private const double SnapApplyDelay = 0.25;
         private const double SnapMoveWindow = 0.75;
-        private const double MoveButtonFirstRepeatDelay = 0.50;
-        private const double MoveButtonRepeatDelay = 0.10;
         private const float OffsetX = 0f;
         private const float OffsetY = 4f;
-        private const float MinEditorWindowWidth = 220f;
-        private const float MoveColumnWidth = 128f;
-        private const float PositionColumnWidth = 210f;
-        private const float SnapColumnWidth = 230f;
+
+        // Control widths before UI scaling.
+        private const float NumberInputWidth = 96f;
+        private const float ComboWidth = 120f;
+
+        private static readonly Vector4 HistoryMessageColor = new(1f, 0.6f, 0.3f, 1f);
 
         private readonly HudLayoutController hudLayout;
         private readonly HudSnapController hudSnap;
+        private readonly Configuration config;
 
         private readonly string[] anchorKeys = { "TopLeft", "TopRight", "BottomLeft", "BottomRight", "Center" };
         private readonly string[] anchorNames = { "Top left", "Top right", "Bottom left", "Bottom right", "Center" };
 
+        private readonly HudSnapMode[] snapModes = { HudSnapMode.Both, HudSnapMode.Elements, HudSnapMode.ScreenCenter };
+        private readonly string[] snapModeNames = { "Both", "HUD elements", "Screen center" };
+
         private bool wasHudLayoutOpen;
-        private float targetWindowHeight = DefaultHeight;
-        private float contentWidth = MinEditorWindowWidth;
         private bool hasWindowPlacement;
         private Vector2 lastHudLayoutWindowPos;
         private Vector2 lastEditorFollowPos;
 
         private int anchorIndex;
-        private int moveStep = 10;
         private int screenXInput;
         private int screenYInput;
 
@@ -46,10 +48,7 @@ namespace HudNudge.Windows
         private string lastSelectedName = string.Empty;
         private int lastAnchorIndex = -1;
 
-        private bool snapOnDrag = false;
-        private int snapThreshold = 30;
-        private int snapModeIndex;
-        private readonly string[] snapModeNames = { "Both", "HUD elements", "Screen center" };
+        private CopiedPosition? copiedPosition;
 
         private float lastScreenX;
         private float lastScreenY;
@@ -57,37 +56,31 @@ namespace HudNudge.Windows
         private double suppressSnapUntil;
         private double showSnapGuideUntil;
         private int observedHistoryRestoreVersion;
-        private string activeMoveButton = string.Empty;
-        private double moveButtonHoldStartTime;
-        private double lastMoveButtonRepeatTime;
-        private bool moveButtonMovedThisHold;
+        private readonly HoldRepeat moveButtonRepeat = new();
 
         private HudSnapResult activeSnap;
         private HudSnapResult lastVisibleSnap;
-        public int MoveStep => moveStep;
 
-        public HudEditorWindow(HudLayoutController hudLayout, HudSnapController hudSnap)
-            : base("HudNudge HUD Editor")
+        public int MoveStep => config.MoveStep;
+
+        public HudEditorWindow(HudLayoutController hudLayout, HudSnapController hudSnap, Configuration config)
+            : base("HudNudge##HudNudgeEditor")
         {
             this.hudLayout = hudLayout;
             this.hudSnap = hudSnap;
+            this.config = config;
 
-            Size = new Vector2(0, DefaultHeight);
-            SizeCondition = ImGuiCond.Always;
-            HideExtraTitleBarButtons();
+            anchorIndex = Math.Max(0, Array.IndexOf(anchorKeys, config.Anchor));
 
-            Flags |= ImGuiWindowFlags.NoSavedSettings;
-        }
-
-        internal void HideExtraTitleBarButtons()
-        {
             ShowCloseButton = false;
             AllowPinning = false;
             AllowClickthrough = false;
             AllowBackgroundBlur = false;
-            IsPinned = false;
-            IsClickthrough = false;
+
+            Flags |= ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.AlwaysAutoResize;
         }
+
+        private static float Scale => ImGuiHelpers.GlobalScale;
 
         public override void Draw()
         {
@@ -113,23 +106,37 @@ namespace HudNudge.Windows
                 DrawSnapPreview(snapPreview);
             }
 
-            contentWidth = MinEditorWindowWidth;
             DrawTopBar();
             DrawPrimaryControls(hasSelection);
-            UpdateContentWidth(GetPrimaryControlsWidth());
-            UpdateContentWidth();
+        }
 
-            ImGui.SetWindowSize(new Vector2(contentWidth, targetWindowHeight), ImGuiCond.Always);
+        private void DrawTopBar()
+        {
+            ImGui.BeginDisabled(hudLayout.UndoCount == 0);
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Undo, $"Undo ({hudLayout.UndoCount})"))
+                hudLayout.UndoLastMove();
+            ImGui.EndDisabled();
+            DrawItemTooltip("Undo the last move (Ctrl+Z).");
+
+            ImGui.SameLine();
+
+            ImGui.BeginDisabled(hudLayout.RedoCount == 0);
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Redo, $"Redo ({hudLayout.RedoCount})"))
+                hudLayout.RedoLastMove();
+            ImGui.EndDisabled();
+            DrawItemTooltip("Redo the last undone move (Ctrl+Y).");
+
+            if (!string.IsNullOrEmpty(hudLayout.HistoryMessage))
+                ImGui.TextColored(HistoryMessageColor, hudLayout.HistoryMessage);
+
+            ImGui.Separator();
         }
 
         private void DrawPrimaryControls(bool hasSelection)
         {
-            if (!ImGui.BeginTable("primary_controls", 3, ImGuiTableFlags.SizingFixedFit))
+            if (!ImGui.BeginTable("primary_controls", 3, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.BordersInnerV))
                 return;
 
-            ImGui.TableSetupColumn("Move", ImGuiTableColumnFlags.WidthFixed, MoveColumnWidth);
-            ImGui.TableSetupColumn("Position", ImGuiTableColumnFlags.WidthFixed, PositionColumnWidth);
-            ImGui.TableSetupColumn("Snap", ImGuiTableColumnFlags.WidthFixed, SnapColumnWidth);
             ImGui.TableNextRow();
 
             ImGui.TableSetColumnIndex(0);
@@ -139,29 +146,190 @@ namespace HudNudge.Windows
             DrawPositionControls(hasSelection);
 
             ImGui.TableSetColumnIndex(2);
-            DrawSnapControls(hasSelection);
+            DrawSnapControls();
 
             ImGui.EndTable();
         }
 
-        private void DrawTopBar()
+        private void DrawMoveControls(bool hasSelection)
         {
-            if (ImGui.Button($"Undo ({hudLayout.UndoCount})", new Vector2(96, 28)))
+            DrawSectionHeader(
+                "Move",
+                "Moves the selected element by the step size. The arrow keys on your keyboard do the same.");
+
+            var labelWidth = GetLabelWidth("Step");
+            DrawFormLabel("Step", labelWidth);
+            var step = config.MoveStep;
+            ImGui.SetNextItemWidth(NumberInputWidth * Scale);
+            if (ImGui.InputInt("##step", ref step))
             {
-                hudLayout.UndoLastMove();
+                config.MoveStep = Math.Max(1, step);
+                config.Save();
             }
+
+            DrawUnit();
+
+            ImGui.BeginDisabled(!hasSelection);
+            DrawDpad();
+            ImGui.EndDisabled();
+        }
+
+        private void DrawPositionControls(bool hasSelection)
+        {
+            DrawSectionHeader(
+                "Position",
+                "The anchor decides which point of the selected element X and Y refer to.\n"
+                + "Press Enter in X or Y to apply, or scroll over them to nudge by the step size.");
+
+            ImGui.BeginDisabled(!hasSelection);
+
+            var labelWidth = GetLabelWidth("Anchor", "X", "Y");
+            DrawFormLabel("Anchor", labelWidth);
+            ImGui.SetNextItemWidth(ComboWidth * Scale);
+            if (ImGui.Combo("##anchor", ref anchorIndex, anchorNames, anchorNames.Length))
+            {
+                config.Anchor = anchorKeys[anchorIndex];
+                config.Save();
+            }
+
+            DrawFormLabel("X", labelWidth);
+            var editingX = DrawCoordinateInput("##x", ref screenXInput, 1, 0);
+
+            DrawFormLabel("Y", labelWidth);
+            var editingY = DrawCoordinateInput("##y", ref screenYInput, 0, 1);
+
+            isEditingPositionInput = editingX || editingY;
+
+            if (ImGui.Button("Apply"))
+                ApplyPositionInputs();
+            DrawItemTooltip("Move the selected element to X and Y.");
 
             ImGui.SameLine();
+            if (ImGuiComponents.IconButton("##copy", FontAwesomeIcon.Copy))
+                copiedPosition = new CopiedPosition(screenXInput, screenYInput, anchorIndex);
+            DrawItemTooltip("Copy this position.");
 
-            if (ImGui.Button($"Redo ({hudLayout.RedoCount})", new Vector2(96, 28)))
+            ImGui.SameLine();
+            ImGui.BeginDisabled(copiedPosition == null);
+            if (ImGuiComponents.IconButton("##paste", FontAwesomeIcon.Paste) && copiedPosition is { } copied)
             {
-                hudLayout.RedoLastMove();
+                hudLayout.SetSelectedScreenPosition(copied.X, copied.Y, anchorKeys[copied.AnchorIndex]);
+                positionInputsDirty = false;
+            }
+            ImGui.EndDisabled();
+
+            if (copiedPosition is { } pasted)
+                DrawItemTooltip($"Paste {pasted.X}, {pasted.Y} ({anchorNames[pasted.AnchorIndex].ToLowerInvariant()}).");
+
+            ImGui.EndDisabled();
+        }
+
+        /// <summary>Draws X or Y. Returns true while it's being edited.</summary>
+        private bool DrawCoordinateInput(string label, ref int value, int scrollX, int scrollY)
+        {
+            ImGui.SetNextItemWidth(NumberInputWidth * Scale);
+            if (ImGui.InputInt(label, ref value))
+                positionInputsDirty = true;
+
+            var editing = ImGui.IsItemActive();
+
+            if (ImGui.IsItemDeactivated()
+                && (ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter)))
+            {
+                ApplyPositionInputs();
             }
 
-            if (!string.IsNullOrEmpty(hudLayout.HistoryMessage))
-                ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f), hudLayout.HistoryMessage);
+            var wheel = ImGui.GetIO().MouseWheel;
+            if (!editing && wheel != 0 && ImGui.IsItemHovered())
+            {
+                var steps = MathF.Sign(wheel) * config.MoveStep;
+                MoveSelectedFromButton(scrollX * steps, scrollY * steps);
+            }
 
-            ImGui.Separator();
+            DrawUnit();
+            return editing;
+        }
+
+        private void ApplyPositionInputs()
+        {
+            hudLayout.SetSelectedScreenPosition(screenXInput, screenYInput, anchorKeys[anchorIndex]);
+            positionInputsDirty = false;
+        }
+
+        private void DrawSnapControls()
+        {
+            DrawSectionHeader("Snap", "Hold Shift while dragging to snap, even when this is off.");
+
+            var snapWhileDragging = config.SnapWhileDragging;
+            if (ImGui.Checkbox("Snap while dragging", ref snapWhileDragging))
+            {
+                config.SnapWhileDragging = snapWhileDragging;
+                config.Save();
+            }
+
+            var labelWidth = GetLabelWidth("Mode", "Distance");
+            DrawFormLabel("Mode", labelWidth);
+            var modeIndex = Math.Max(0, Array.IndexOf(snapModes, config.SnapMode));
+            ImGui.SetNextItemWidth(ComboWidth * Scale);
+            if (ImGui.Combo("##snapMode", ref modeIndex, snapModeNames, snapModeNames.Length))
+            {
+                config.SnapMode = snapModes[modeIndex];
+                config.Save();
+            }
+
+            DrawItemTooltip(
+                "HUD elements: snap to nearby HUD elements.\n"
+                + "Screen center: snap to the middle of the screen.\n"
+                + "Both: snap to either.");
+
+            DrawFormLabel("Distance", labelWidth);
+            var distance = config.SnapDistance;
+            ImGui.SetNextItemWidth(NumberInputWidth * Scale);
+            if (ImGui.InputInt("##snapDistance", ref distance))
+            {
+                config.SnapDistance = Math.Max(1, distance);
+                config.Save();
+            }
+
+            DrawItemTooltip("How close an edge has to be before it snaps.");
+            DrawUnit();
+        }
+
+        private static void DrawSectionHeader(string title, string help)
+        {
+            ImGui.TextUnformatted(title);
+            ImGui.SameLine();
+            ImGuiComponents.HelpMarker(help);
+        }
+
+        /// <summary>Where a section's controls start: past its widest label.</summary>
+        private static float GetLabelWidth(params string[] labels)
+        {
+            var width = 0f;
+            foreach (var label in labels)
+                width = MathF.Max(width, ImGui.CalcTextSize(label).X);
+
+            return width + ImGui.GetStyle().ItemSpacing.X * 2f;
+        }
+
+        /// <summary>Draws a label on the left of a new row and moves to where its control goes.</summary>
+        private static void DrawFormLabel(string label, float labelWidth)
+        {
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextDisabled(label);
+            ImGui.SameLine(labelWidth);
+        }
+
+        private static void DrawUnit()
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled("px");
+        }
+
+        private static void DrawItemTooltip(string text)
+        {
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(text);
         }
 
         private void UpdateWindowPlacement()
@@ -180,7 +348,6 @@ namespace HudNudge.Windows
                 return;
             }
 
-            targetWindowHeight = MathF.Max(180f, hudSize.Y);
             var followPos = hudPos + new Vector2(hudSize.X + OffsetX, OffsetY);
             var currentPos = ImGui.GetWindowPos();
             var hudLayoutMoved = !hasWindowPlacement || HasMoved(hudPos, lastHudLayoutWindowPos);
@@ -308,7 +475,7 @@ namespace HudNudge.Windows
                 return default;
             }
 
-            var snap = hudSnap.PreviewSelectedSnap(snapThreshold, GetSnapMode());
+            var snap = hudSnap.PreviewSelectedSnap(config.SnapDistance, config.SnapMode);
 
             if (!snap.Found)
             {
@@ -327,13 +494,13 @@ namespace HudNudge.Windows
 
         private bool IsSnapActive()
         {
-            return snapOnDrag || ImGui.IsKeyDown(ImGuiKey.LeftShift) || ImGui.IsKeyDown(ImGuiKey.RightShift);
+            return config.SnapWhileDragging || ImGui.IsKeyDown(ImGuiKey.LeftShift) || ImGui.IsKeyDown(ImGuiKey.RightShift);
         }
 
         private void ApplySnap(HudSnapResult snap, double now)
         {
-            var moveX = (int)MathF.Round(snap.DeltaX);
-            var moveY = (int)MathF.Round(snap.DeltaY);
+            var moveX = (int)MathF.Round(snap.Delta.X);
+            var moveY = (int)MathF.Round(snap.Delta.Y);
 
             if (moveX != 0 || moveY != 0)
                 hudLayout.MoveSelected(moveX, moveY, HudMoveKind.Snap);
@@ -358,225 +525,49 @@ namespace HudNudge.Windows
                 DrawSnapGuide(lastVisibleSnap);
         }
 
-        private void DrawMoveControls(bool hasSelection)
-        {
-            ImGui.TextUnformatted("Move");
-
-            ImGui.SameLine();
-
-            Tooltip.DrawCircularButtonWithTooltip(
-                "You can also use your arrow keys on your keyboard to move HUD elements.");
-
-            ImGui.SetNextItemWidth(50);
-            ImGui.InputInt("##step", ref moveStep);
-            ImGui.SameLine();
-            ImGui.TextDisabled("Step");
-
-            moveStep = Math.Max(1, moveStep);
-
-            ImGui.BeginDisabled(!hasSelection);
-            DrawDpad();
-            ImGui.EndDisabled();
-        }
-
-        private void DrawPositionControls(bool hasSelection)
-        {
-            ImGui.TextUnformatted("Position");
-            ImGui.SameLine();
-            Tooltip.DrawCircularButtonWithTooltip(
-                "The anchor decides which point of the selected HUD element the X and Y coordinates refer to.");
-
-            ImGui.BeginDisabled(!hasSelection);
-
-            ImGui.SetNextItemWidth(128);
-            ImGui.Combo("##anchor", ref anchorIndex, anchorNames, anchorNames.Length);
-            ImGui.SameLine();
-            ImGui.TextDisabled("Anchor");
-
-            ImGui.SetNextItemWidth(68);
-            if (ImGui.InputInt("##x", ref screenXInput))
-                positionInputsDirty = true;
-
-            var editingX = ImGui.IsItemActive();
-            ImGui.SameLine();
-            ImGui.TextDisabled("X");
-
-            ImGui.SetNextItemWidth(68);
-            if (ImGui.InputInt("##y", ref screenYInput))
-                positionInputsDirty = true;
-
-            var editingY = ImGui.IsItemActive();
-            ImGui.SameLine();
-            ImGui.TextDisabled("Y");
-
-            isEditingPositionInput = editingX || editingY;
-
-            if (ImGui.Button("Apply Position", new Vector2(128, 28)))
-            {
-                hudLayout.SetSelectedScreenPosition(screenXInput, screenYInput, anchorKeys[anchorIndex]);
-                positionInputsDirty = false;
-            }
-
-            ImGui.EndDisabled();
-        }
-
-        private void DrawSnapControls(bool hasSelection)
-        {
-            ImGui.TextUnformatted("Snap");
-            ImGui.SameLine();
-            Tooltip.DrawCircularButtonWithTooltip(
-                "When snapping is disabled, you can still press Shift to temporarily enable it.");
-
-            ImGui.BeginDisabled(!hasSelection);
-
-            ImGui.Checkbox("Enable snap while dragging", ref snapOnDrag);
-
-            if (ImGui.BeginTable("snap_options", 2, ImGuiTableFlags.SizingFixedFit))
-            {
-                ImGui.TableSetupColumn("ModeLabel", ImGuiTableColumnFlags.WidthFixed, 62);
-                ImGui.TableSetupColumn("ModeControl", ImGuiTableColumnFlags.WidthStretch);
-
-                ImGui.TableNextRow();
-                ImGui.TableSetColumnIndex(0);
-                ImGui.TextDisabled("Mode");
-                ImGui.SameLine();
-                Tooltip.DrawCircularButtonWithTooltip(
-                    "HUD elements: snap to nearby HUD elements. Screen center: snap to the screen midpoint. Both: snap to HUD elements and the screen center.");
-                ImGui.TableSetColumnIndex(1);
-                ImGui.SetNextItemWidth(118);
-                ImGui.Combo("##snapMode", ref snapModeIndex, snapModeNames, snapModeNames.Length);
-
-                ImGui.TableNextRow();
-                ImGui.TableSetColumnIndex(0);
-                ImGui.TextDisabled("Distance");
-                ImGui.TableSetColumnIndex(1);
-                ImGui.SetNextItemWidth(68);
-                ImGui.InputInt("##snapPx", ref snapThreshold);
-
-                ImGui.EndTable();
-            }
-
-            snapThreshold = Math.Max(1, snapThreshold);
-
-            ImGui.EndDisabled();
-        }
-
-        private HudSnapMode GetSnapMode()
-        {
-            return snapModeIndex switch
-            {
-                1 => HudSnapMode.Elements,
-                2 => HudSnapMode.ScreenCenter,
-                _ => HudSnapMode.Both
-            };
-        }
-
         private void DrawDpad()
         {
-            if (!ImGui.BeginTable("dpad", 3, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.NoPadInnerX))
-                return;
+            // Arrow buttons are square, one frame height wide, in a plus shape centered in the column.
+            var size = ImGui.GetFrameHeight();
+            var gap = 2f * Scale;
+            var dpadWidth = size * 3f + gap * 2f;
+            var startX = ImGui.GetCursorPosX() + MathF.Max(0f, (ImGui.GetContentRegionAvail().X - dpadWidth) / 2f);
+            var step = config.MoveStep;
 
-            ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(2, 2));
-            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(2, 2));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(gap, gap));
 
-            ImGui.TableSetupColumn("c1", ImGuiTableColumnFlags.WidthFixed, 27);
-            ImGui.TableSetupColumn("c2", ImGuiTableColumnFlags.WidthFixed, 27);
-            ImGui.TableSetupColumn("c3", ImGuiTableColumnFlags.WidthFixed, 36);
+            (int X, int Y)? held = null;
 
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(1);
+            ImGui.SetCursorPosX(startX + size + gap);
+            DrawMoveButton("##up", ImGuiDir.Up, (0, -step), ref held);
 
-            DrawMoveButton("##up", ImGuiDir.Up, 0, -moveStep);
+            ImGui.SetCursorPosX(startX);
+            DrawMoveButton("##left", ImGuiDir.Left, (-step, 0), ref held);
+            ImGui.SameLine(0, size + gap * 2f);
+            DrawMoveButton("##right", ImGuiDir.Right, (step, 0), ref held);
 
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(0);
+            ImGui.SetCursorPosX(startX + size + gap);
+            DrawMoveButton("##down", ImGuiDir.Down, (0, step), ref held);
 
-            DrawMoveButton("##left", ImGuiDir.Left, -moveStep, 0);
+            ImGui.PopStyleVar();
 
-            ImGui.TableSetColumnIndex(2);
-
-            DrawMoveButton("##right", ImGuiDir.Right, moveStep, 0);
-
-            ImGui.TableNextRow();
-            ImGui.TableSetColumnIndex(1);
-
-            DrawMoveButton("##down", ImGuiDir.Down, 0, moveStep);
-
-            ImGui.PopStyleVar(2);
-            ImGui.EndTable();
+            if (moveButtonRepeat.Update(held.HasValue, ImGui.GetTime()) && held is { } move)
+                MoveSelectedFromButton(move.X, move.Y);
         }
 
-        private void DrawMoveButton(string label, ImGuiDir direction, int dx, int dy)
+        /// <summary>Draws an arrow button; while it's held down, <paramref name="held"/> is its move.</summary>
+        private static void DrawMoveButton(string label, ImGuiDir direction, (int X, int Y) move, ref (int X, int Y)? held)
         {
-            var pressed = ImGui.ArrowButton(label, direction);
-            var isHeld = ImGui.IsItemActive() && ImGui.IsMouseDown(ImGuiMouseButton.Left);
-            var now = ImGui.GetTime();
+            ImGui.ArrowButton(label, direction);
 
-            if (isHeld)
-            {
-                if (activeMoveButton != label)
-                {
-                    activeMoveButton = label;
-                    moveButtonHoldStartTime = now;
-                    lastMoveButtonRepeatTime = now;
-                    moveButtonMovedThisHold = false;
-                }
-
-                if (!moveButtonMovedThisHold)
-                {
-                    MoveSelectedFromButton(dx, dy);
-                    moveButtonMovedThisHold = true;
-                    return;
-                }
-
-                if (now - moveButtonHoldStartTime < MoveButtonFirstRepeatDelay
-                    || now - lastMoveButtonRepeatTime < MoveButtonRepeatDelay)
-                    return;
-
-                MoveSelectedFromButton(dx, dy);
-                lastMoveButtonRepeatTime = now;
-                return;
-            }
-
-            if (pressed && activeMoveButton != label)
-                MoveSelectedFromButton(dx, dy);
-
-            if (activeMoveButton == label && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
-            {
-                activeMoveButton = string.Empty;
-                moveButtonMovedThisHold = false;
-            }
+            if (ImGui.IsItemActive())
+                held = move;
         }
 
         private void MoveSelectedFromButton(int dx, int dy)
         {
             positionInputsDirty = false;
             hudLayout.MoveSelected(dx, dy);
-        }
-
-        private void UpdateContentWidth()
-        {
-            var padding = ImGui.GetStyle().WindowPadding.X;
-            var itemRight = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X + padding;
-            var cursorRight = ImGui.GetCursorPosX() + padding * 2f;
-
-            contentWidth = MathF.Max(contentWidth, MathF.Max(itemRight, cursorRight));
-        }
-
-        private void UpdateContentWidth(float width)
-        {
-            contentWidth = MathF.Max(contentWidth, width);
-        }
-
-        private static float GetPrimaryControlsWidth()
-        {
-            var style = ImGui.GetStyle();
-            var columnsWidth = MoveColumnWidth + PositionColumnWidth + SnapColumnWidth;
-            var tablePadding = style.CellPadding.X * 6f;
-            var windowPadding = style.WindowPadding.X * 2f;
-            var breathingRoom = style.ItemSpacing.X * 2f;
-
-            return columnsWidth + tablePadding + windowPadding + breathingRoom;
         }
 
         private static void DrawCross(float screenX, float screenY, Vector4 glowColor)
@@ -611,41 +602,19 @@ namespace HudNudge.Windows
 
             var start = viewport.Pos;
             var end = viewport.Pos + viewport.Size;
+            var target = snap.Target;
 
-            if (MathF.Abs(snap.DeltaX) > 0.01f)
-            {
-                drawList.AddLine(
-                    new Vector2(snap.TargetX, start.Y),
-                    new Vector2(snap.TargetX, end.Y),
-                    guideColor,
-                    1.5f);
-            }
+            if (MathF.Abs(snap.Delta.X) > 0.01f)
+                drawList.AddLine(new Vector2(target.X, start.Y), new Vector2(target.X, end.Y), guideColor, 1.5f);
 
-            if (MathF.Abs(snap.DeltaY) > 0.01f)
-            {
-                drawList.AddLine(
-                    new Vector2(start.X, snap.TargetY),
-                    new Vector2(end.X, snap.TargetY),
-                    guideColor,
-                    1.5f);
-            }
-
-            const float markerSize = 5f;
-            var target = new Vector2(snap.TargetX, snap.TargetY);
+            if (MathF.Abs(snap.Delta.Y) > 0.01f)
+                drawList.AddLine(new Vector2(start.X, target.Y), new Vector2(end.X, target.Y), guideColor, 1.5f);
 
             drawList.AddCircleFilled(target, 3f, pointColor);
-
-            drawList.AddLine(
-                new Vector2(target.X - markerSize, target.Y),
-                new Vector2(target.X + markerSize, target.Y),
-                pointColor,
-                1.5f);
-
-            drawList.AddLine(
-                new Vector2(target.X, target.Y - markerSize),
-                new Vector2(target.X, target.Y + markerSize),
-                pointColor,
-                1.5f);
+            DrawCrossLines(drawList, target, 5f, 1.5f, pointColor);
         }
+
+        /// <summary>A position copied with the copy button, in the anchor it was copied with.</summary>
+        private readonly record struct CopiedPosition(int X, int Y, int AnchorIndex);
     }
 }

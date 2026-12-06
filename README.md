@@ -9,9 +9,11 @@ HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to u
 - Moves the selected HUD element pixel-by-pixel with on-screen arrows or keyboard arrow keys.
 - Supports configurable movement step size.
 - Tracks undo and redo for HudNudge moves and native HUD Layout drags, with Ctrl+Z and Ctrl+Y.
-- Lets you edit the selected element position by anchor point: top left, top right, bottom left, bottom right or center.
+- Lets you edit the selected element position by anchor point: top left, top right, bottom left, bottom right or center. Press Enter in X or Y to apply, or scroll the mouse wheel over them to nudge.
+- Copies one element's position and pastes it onto another.
 - Snaps HUD elements to nearby HUD elements, the screen center, or both, within a configurable distance.
 - Temporarily enables snapping with Shift, or keeps snapping enabled while dragging.
+- Remembers your step size, anchor and snap settings between sessions.
 
 ## Keyboard shortcuts
 
@@ -35,11 +37,6 @@ The on-screen arrow buttons also repeat while held.
 ## Commands
 
 - `/hudnudge` opens the native HUD Layout editor.
-- `/hudnudge save` clicks the native HUD Layout save button.
-- `/hudnudge undo` restores the last tracked movement.
-- `/hudnudge redo` reapplies the last undone movement.
-- `/hudnudge move <dx> <dy>` moves the selected HUD element by a pixel delta. Alias: `delta`.
-- `/hudnudge position <x> <y>` places the selected HUD element at absolute top-left screen coordinates. Aliases: `pos`, `set`.
 
 ## Research tools
 

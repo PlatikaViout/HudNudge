@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Numerics;
 
 namespace HudNudge
 {
@@ -9,34 +10,40 @@ namespace HudNudge
         ScreenCenter
     }
 
-    public readonly record struct HudSnapRect(
-        string Name,
-        float X,
-        float Y,
-        float Width,
-        float Height)
+    public readonly record struct HudSnapRect(Vector2 Position, Vector2 Size)
     {
-        public float Left => X;
-        public float Right => X + Width;
-        public float Top => Y;
-        public float Bottom => Y + Height;
-        public float CenterX => X + Width / 2f;
-        public float CenterY => Y + Height / 2f;
+        /// <summary>A point on the rectangle: (0, 0) is its top left, (1, 1) its bottom right.</summary>
+        public Vector2 Point(Vector2 fraction) => Position + fraction * Size;
     }
 
-    public readonly record struct HudSnapResult(
-        bool Found,
-        float DeltaX,
-        float DeltaY,
-        string TargetName,
-        string Description,
-        float SourceX,
-        float SourceY,
-        float TargetX,
-        float TargetY);
+    public readonly record struct HudSnapResult(bool Found, Vector2 Delta, Vector2 Target);
 
     public sealed class HudSnapController
     {
+        private static readonly Vector2 TopLeft = new(0, 0);
+        private static readonly Vector2 TopCenter = new(0.5f, 0);
+        private static readonly Vector2 TopRight = new(1, 0);
+        private static readonly Vector2 CenterLeft = new(0, 0.5f);
+        private static readonly Vector2 Center = new(0.5f, 0.5f);
+        private static readonly Vector2 CenterRight = new(1, 0.5f);
+        private static readonly Vector2 BottomLeft = new(0, 1);
+        private static readonly Vector2 BottomCenter = new(0.5f, 1);
+        private static readonly Vector2 BottomRight = new(1, 1);
+
+        // Which point of the selected element snaps to which point of another element. On a tie the
+        // earlier pair wins.
+        private static readonly (Vector2 Selected, Vector2 Other)[] SnapPairs =
+        {
+            // Side by side, edges level.
+            (TopLeft, TopRight), (BottomLeft, BottomRight), (TopRight, TopLeft), (BottomRight, BottomLeft),
+            // Stacked, edges level.
+            (TopLeft, BottomLeft), (TopRight, BottomRight), (BottomLeft, TopLeft), (BottomRight, TopRight),
+            // Side by side or stacked, centered.
+            (CenterLeft, CenterRight), (CenterRight, CenterLeft), (TopCenter, BottomCenter), (BottomCenter, TopCenter),
+            // Corner to corner.
+            (TopLeft, BottomRight), (TopRight, BottomLeft), (BottomLeft, TopRight), (BottomRight, TopLeft),
+        };
+
         private readonly HudLayoutController hudLayout;
 
         public HudSnapController(HudLayoutController hudLayout)
@@ -52,136 +59,47 @@ namespace HudNudge
             var bestDistance = float.MaxValue;
             var best = default(HudSnapResult);
 
-            var (screenWidth, screenHeight) = hudLayout.GetScreenDimensions();
-
             if (mode is HudSnapMode.Both or HudSnapMode.Elements)
             {
                 foreach (var other in hudLayout.GetVisibleHudElementBounds())
                 {
-                    if (other.Name == selected.Name)
-                        continue;
+                    foreach (var (selectedPoint, otherPoint) in SnapPairs)
+                    {
+                        var source = selected.Point(selectedPoint);
+                        var target = other.Point(otherPoint);
+                        var delta = target - source;
 
-                    CheckSnapPoint(selected.Left, selected.Top, other.Right, other.Top, other, "left-top -> right-top",
-                                   threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Left, selected.Bottom, other.Right, other.Bottom, other,
-                                   "left-bottom -> right-bottom", threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.Top, other.Left, other.Top, other, "right-top -> left-top",
-                                   threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.Bottom, other.Left, other.Bottom, other,
-                                   "right-bottom -> left-bottom", threshold, ref bestDistance, ref best);
-
-                    CheckSnapPoint(selected.Left, selected.Top, other.Left, other.Bottom, other, "top-left -> bottom-left",
-                                   threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.Top, other.Right, other.Bottom, other,
-                                   "top-right -> bottom-right", threshold, ref bestDistance, ref best);
-
-                    CheckSnapPoint(selected.Left, selected.Bottom, other.Left, other.Top, other, "bottom-left -> top-left",
-                                   threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.Bottom, other.Right, other.Top, other,
-                                   "bottom-right -> top-right", threshold, ref bestDistance, ref best);
-
-                    CheckSnapPoint(selected.Left, selected.CenterY, other.Right, other.CenterY, other,
-                                   "left-center -> right-center", threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.CenterY, other.Left, other.CenterY, other,
-                                   "right-center -> left-center", threshold, ref bestDistance, ref best);
-
-                    CheckSnapPoint(selected.CenterX, selected.Top, other.CenterX, other.Bottom, other,
-                                   "top-center -> bottom-center", threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.CenterX, selected.Bottom, other.CenterX, other.Top, other,
-                                   "bottom-center -> top-center", threshold, ref bestDistance, ref best);
-
-                    CheckSnapPoint(selected.Left, selected.Top, other.Right, other.Bottom, other, "top-left -> bottom-right",
-                                   threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.Top, other.Left, other.Bottom, other, "top-right -> bottom-left",
-                                   threshold, ref bestDistance, ref best);
-
-                    CheckSnapPoint(selected.Left, selected.Bottom, other.Right, other.Top, other, "bottom-left -> top-right",
-                                   threshold, ref bestDistance, ref best);
-                    CheckSnapPoint(selected.Right, selected.Bottom, other.Left, other.Top, other, "bottom-right -> top-left",
-                                   threshold, ref bestDistance, ref best);
+                        if (MathF.Abs(delta.X) <= threshold && MathF.Abs(delta.Y) <= threshold)
+                            Consider(delta, target, ref bestDistance, ref best);
+                    }
                 }
             }
 
             if (mode is HudSnapMode.Both or HudSnapMode.ScreenCenter)
             {
-                CheckScreenCenterSnap(selected, screenWidth, screenHeight, threshold, ref bestDistance, ref best);
+                // Each axis snaps on its own, so an element can be centered horizontally only.
+                var (width, height) = hudLayout.GetScreenDimensions();
+                var screenCenter = new Vector2(width / 2f, height / 2f);
+                var delta = screenCenter - selected.Point(Center);
+                var snapX = MathF.Abs(delta.X) <= threshold;
+                var snapY = MathF.Abs(delta.Y) <= threshold;
+
+                if (snapX || snapY)
+                    Consider(new Vector2(snapX ? delta.X : 0, snapY ? delta.Y : 0), screenCenter, ref bestDistance, ref best);
             }
 
             return best;
         }
 
-        private static void CheckScreenCenterSnap(
-            HudSnapRect selected,
-            int screenWidth,
-            int screenHeight,
-            float threshold,
-            ref float bestDistance,
-            ref HudSnapResult best)
+        private static void Consider(Vector2 delta, Vector2 target, ref float bestDistance, ref HudSnapResult best)
         {
-            var centerX = screenWidth / 2f;
-            var centerY = screenHeight / 2f;
-            var dx = centerX - selected.CenterX;
-            var dy = centerY - selected.CenterY;
-            var snapX = MathF.Abs(dx) <= threshold;
-            var snapY = MathF.Abs(dy) <= threshold;
-
-            if (!snapX && !snapY)
-                return;
-
-            var finalDx = snapX ? dx : 0;
-            var finalDy = snapY ? dy : 0;
-            var distance = MathF.Abs(finalDx) + MathF.Abs(finalDy);
+            var distance = MathF.Abs(delta.X) + MathF.Abs(delta.Y);
 
             if (distance >= bestDistance)
                 return;
 
             bestDistance = distance;
-            best = new HudSnapResult(
-                true,
-                finalDx,
-                finalDy,
-                "screen center",
-                snapX && snapY ? "center -> screen-center" : snapX ? "center-x -> screen-center" : "center-y -> screen-center",
-                selected.CenterX,
-                selected.CenterY,
-                centerX,
-                centerY);
-        }
-
-        private static void CheckSnapPoint(
-            float sourceX,
-            float sourceY,
-            float targetX,
-            float targetY,
-            HudSnapRect target,
-            string description,
-            float threshold,
-            ref float bestDistance,
-            ref HudSnapResult best)
-        {
-            var dx = targetX - sourceX;
-            var dy = targetY - sourceY;
-
-            if (MathF.Abs(dx) > threshold || MathF.Abs(dy) > threshold)
-                return;
-
-            var distance = MathF.Abs(dx) + MathF.Abs(dy);
-
-            if (distance >= bestDistance)
-                return;
-
-            bestDistance = distance;
-
-            best = new HudSnapResult(
-                true,
-                dx,
-                dy,
-                target.Name,
-                description,
-                sourceX,
-                sourceY,
-                targetX,
-                targetY);
+            best = new HudSnapResult(true, delta, target);
         }
     }
 }

@@ -14,8 +14,6 @@ namespace HudNudge;
 public unsafe sealed class Plugin : IDalamudPlugin
 {
     private const string CommandName = "/hudnudge";
-    private const double FirstRepeatDelay = 0.50;
-    private const double RepeatDelay = 0.10;
 
     [PluginService]
     internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
@@ -37,23 +35,26 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     public readonly WindowSystem WindowSystem = new("HudNudge");
 
+    internal Configuration Configuration { get; }
+
     private readonly HudEditorWindow hudEditorWindow;
     private readonly HudLayoutController hudLayout;
     private readonly HudSnapController hudSnap;
 
-    private bool movementKeysHeld;
+    private readonly HoldRepeat movementRepeat = new();
     private bool undoKeysHeld;
     private bool redoKeysHeld;
-    private double lastMovementTime;
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
 
     public Plugin()
     {
+        Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+
         hudLayout = new HudLayoutController();
         hudSnap = new HudSnapController(hudLayout);
-        hudEditorWindow = new HudEditorWindow(hudLayout, hudSnap);
+        hudEditorWindow = new HudEditorWindow(hudLayout, hudSnap, Configuration);
 
         WindowSystem.AddWindow(hudEditorWindow);
 
@@ -83,7 +84,6 @@ public unsafe sealed class Plugin : IDalamudPlugin
     private void Draw()
     {
         hudEditorWindow.IsOpen = hudLayout.IsHudLayoutOpen;
-        hudEditorWindow.HideExtraTitleBarButtons();
         WindowSystem.Draw();
     }
 
@@ -94,15 +94,7 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     private void OnCommand(string command, string args)
     {
-        args = args.Trim();
-
-        if (string.IsNullOrEmpty(args))
-        {
-            OpenHudLayoutEditor();
-            return;
-        }
-
-        hudLayout.HandleCommand(args);
+        OpenHudLayoutEditor();
     }
 
     private void OnFrameworkUpdate(IFramework framework)
@@ -112,10 +104,8 @@ public unsafe sealed class Plugin : IDalamudPlugin
         if (!ShouldHandleKeyboardMovement())
             return;
 
-        if (HandleUndoHotkey())
-            return;
-
-        if (HandleRedoHotkey())
+        if (HandleHotkey(VirtualKey.Z, ref undoKeysHeld, hudLayout.UndoLastMove)
+            || HandleHotkey(VirtualKey.Y, ref redoKeysHeld, hudLayout.RedoLastMove))
             return;
 
         var left = IsPhysicalKeyDown(VirtualKey.LEFT);
@@ -123,15 +113,12 @@ public unsafe sealed class Plugin : IDalamudPlugin
         var up = IsPhysicalKeyDown(VirtualKey.UP);
         var down = IsPhysicalKeyDown(VirtualKey.DOWN);
 
-        if (!left && !right && !up && !down)
-        {
-            movementKeysHeld = false;
-            return;
-        }
+        var anyHeld = left || right || up || down;
 
-        BlockGameArrowKeyInput();
+        if (anyHeld)
+            BlockGameArrowKeyInput();
 
-        if (!ShouldMoveNow())
+        if (!movementRepeat.Update(anyHeld, ImGui.GetTime()))
             return;
 
         var step = hudEditorWindow.MoveStep;
@@ -146,41 +133,23 @@ public unsafe sealed class Plugin : IDalamudPlugin
         hudLayout.MoveSelected(dx, dy);
     }
 
-    private bool HandleUndoHotkey()
+    /// <summary>Ctrl plus <paramref name="key"/>: runs <paramref name="action"/> once per press.</summary>
+    private static bool HandleHotkey(VirtualKey key, ref bool held, Action action)
     {
-        var isUndoDown = IsPhysicalKeyDown(VirtualKey.CONTROL) && IsPhysicalKeyDown(VirtualKey.Z);
-
-        if (!isUndoDown)
+        if (!IsPhysicalKeyDown(VirtualKey.CONTROL) || !IsPhysicalKeyDown(key))
         {
-            undoKeysHeld = false;
+            held = false;
             return false;
         }
 
         BlockGameArrowKeyInput();
-        if (undoKeysHeld)
-            return true;
 
-        undoKeysHeld = true;
-        hudLayout.UndoLastMove();
-        return true;
-    }
-
-    private bool HandleRedoHotkey()
-    {
-        var isRedoDown = IsPhysicalKeyDown(VirtualKey.CONTROL) && IsPhysicalKeyDown(VirtualKey.Y);
-
-        if (!isRedoDown)
+        if (!held)
         {
-            redoKeysHeld = false;
-            return false;
+            held = true;
+            action();
         }
 
-        BlockGameArrowKeyInput();
-        if (redoKeysHeld)
-            return true;
-
-        redoKeysHeld = true;
-        hudLayout.RedoLastMove();
         return true;
     }
 
@@ -189,24 +158,6 @@ public unsafe sealed class Plugin : IDalamudPlugin
         return hudLayout.IsHudLayoutOpen
                && hudEditorWindow.IsOpen
                && !ImGui.GetIO().WantTextInput;
-    }
-
-    private bool ShouldMoveNow()
-    {
-        var now = ImGui.GetTime();
-
-        if (!movementKeysHeld)
-        {
-            movementKeysHeld = true;
-            lastMovementTime = now;
-            return true;
-        }
-
-        if (now - lastMovementTime < FirstRepeatDelay + RepeatDelay)
-            return false;
-
-        lastMovementTime = now - FirstRepeatDelay;
-        return true;
     }
 
     private static void BlockGameArrowKeyInput()
