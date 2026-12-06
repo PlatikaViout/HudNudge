@@ -1,3 +1,4 @@
+using Dalamud.Bindings.ImGui;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
@@ -20,7 +21,7 @@ namespace HudNudge
         // A native drag with no mouse release seen ends after the element stays put this long (seconds).
         private const double DragSettleDelay = 0.35;
 
-        public bool IsHudLayoutOpen => Plugin.GameGui.GetAddonByName("_HudLayoutScreen") != nint.Zero;
+        public bool IsHudLayoutOpen => GetHudLayoutScreen() != null;
 
         private readonly HudUndoHistory history = new();
 
@@ -65,51 +66,6 @@ namespace HudNudge
             agent->Show();
         }
 
-        public void HandleCommand(string args)
-        {
-            args = args.Trim();
-
-            if (args.Equals("save", StringComparison.OrdinalIgnoreCase))
-            {
-                ClickHudSave();
-                return;
-            }
-
-            if (args.Equals("undo", StringComparison.OrdinalIgnoreCase))
-            {
-                UndoLastMove();
-                return;
-            }
-
-            if (args.Equals("redo", StringComparison.OrdinalIgnoreCase))
-            {
-                RedoLastMove();
-                return;
-            }
-
-            var parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            if (parts.Length == 3
-                && (parts[0].Equals("move", StringComparison.OrdinalIgnoreCase)
-                    || parts[0].Equals("delta", StringComparison.OrdinalIgnoreCase))
-                && int.TryParse(parts[1], out var dx)
-                && int.TryParse(parts[2], out var dy))
-            {
-                MoveSelected(dx, dy);
-                return;
-            }
-
-            if (parts.Length == 3
-                && (parts[0].Equals("position", StringComparison.OrdinalIgnoreCase)
-                    || parts[0].Equals("pos", StringComparison.OrdinalIgnoreCase)
-                    || parts[0].Equals("set", StringComparison.OrdinalIgnoreCase))
-                && int.TryParse(parts[1], out var x)
-                && int.TryParse(parts[2], out var y))
-            {
-                SetSelectedScreenPosition(x, y);
-            }
-        }
-
         /// <summary>
         /// Moves the selected element and records the move as an undo step (not while undo/redo itself
         /// moves it). <paramref name="kind"/> decides what the step merges with.
@@ -124,17 +80,18 @@ namespace HudNudge
             if (screen == null)
                 return;
 
-            if (!TryGetSelected(screen, out var info, out var unit))
+            if (!TryGetSelected(screen, out var info, out var unit) || screen->SelectedOverlayNode == null)
                 return;
 
-            var now = Dalamud.Bindings.ImGui.ImGui.GetTime();
+            var now = ImGui.GetTime();
 
             // A native drag still in progress is its own step, before this one.
             FlushDrag(now);
 
             var hasFrom = TryGetSelectedState(out var element, out var from);
 
-            MoveOverlayByDelta(screen, dx, dy);
+            var overlay = &screen->SelectedOverlayNode->AtkResNode;
+            overlay->SetPositionFloat(overlay->X + dx, overlay->Y + dy);
             unit->SetPosition((short)(unit->X + dx), (short)(unit->Y + dy));
             MarkChanged(info);
             ActivateSaveButton();
@@ -148,16 +105,6 @@ namespace HudNudge
 
             if (!isRestoring)
                 Record(new HudMove(element, from, to, kind), now);
-        }
-
-        public void ClickHudSave()
-        {
-            var window = GetHudLayoutWindow();
-
-            if (window == null)
-                return;
-
-            window->FireCallbackInt(8);
         }
 
         /// <summary>Selects an element like picking it in the HUD editor's element list.</summary>
@@ -182,9 +129,7 @@ namespace HudNudge
         /// </summary>
         private bool TryGetHudEditorId(string addonName, out uint hudId)
         {
-            if (hudEditorIdsByAddonName == null)
-                hudEditorIdsByAddonName = ReadHudEditorIds();
-
+            hudEditorIdsByAddonName ??= ReadHudEditorIds();
             return hudEditorIdsByAddonName.TryGetValue(addonName, out hudId);
         }
 
@@ -275,12 +220,9 @@ namespace HudNudge
             if (!TryGetSelectedOverlay(out var unit, out var node))
                 return false;
 
+            var position = new Vector2(node->X, node->Y) + AnchorOffset(anchor, node);
             name = unit->NameString;
-            screenX = node->X;
-            screenY = node->Y;
-
-            ApplyAnchorOffset(anchor, node, ref screenX, ref screenY);
-
+            (screenX, screenY) = (position.X, position.Y);
             return true;
         }
 
@@ -289,15 +231,8 @@ namespace HudNudge
             if (!TryGetSelectedOverlay(out _, out var node))
                 return false;
 
-            var targetX = x;
-            var targetY = y;
-
-            ApplyReverseAnchorOffset(anchor, node, ref targetX, ref targetY);
-
-            var dx = (int)MathF.Round(targetX - node->X);
-            var dy = (int)MathF.Round(targetY - node->Y);
-
-            MoveSelected(dx, dy, kind);
+            var delta = new Vector2(x, y) - AnchorOffset(anchor, node) - new Vector2(node->X, node->Y);
+            MoveSelected((int)MathF.Round(delta.X), (int)MathF.Round(delta.Y), kind);
             return true;
         }
 
@@ -305,55 +240,55 @@ namespace HudNudge
         {
             rect = default;
 
-            if (!TryGetSelectedOverlay(out var unit, out var node))
+            if (!TryGetSelectedOverlay(out _, out var node))
                 return false;
 
-            rect = new HudSnapRect(
-                unit->NameString,
-                node->X,
-                node->Y,
-                node->Width,
-                node->Height);
-
+            rect = Bounds(node);
             return true;
         }
 
+        /// <summary>The overlays of the other visible HUD elements: what the selected one can snap to.</summary>
         public IReadOnlyList<HudSnapRect> GetVisibleHudElementBounds()
         {
             var result = new List<HudSnapRect>();
             var screen = GetHudLayoutScreen();
 
-            if (screen == null || screen->RootNode == null)
+            if (screen == null)
                 return result;
 
-            var selectedNode = screen->SelectedOverlayNode == null
-                                   ? null
-                                   : &screen->SelectedOverlayNode->AtkResNode;
+            var selectedNode = screen->SelectedOverlayNode == null ? null : &screen->SelectedOverlayNode->AtkResNode;
+            var nodes = screen->UldManager.NodeList;
 
-            CollectBounds(screen->RootNode, result, selectedNode);
+            for (var i = 0; i < screen->UldManager.NodeListCount; i++)
+            {
+                var node = nodes[i];
+
+                if (node != null
+                    && node != selectedNode
+                    && node->IsVisible()
+                    && node->NodeId is >= HudNodeIdMin and <= HudNodeIdMax)
+                {
+                    result.Add(Bounds(node));
+                }
+            }
 
             return result;
         }
 
-        private static AddonHudLayoutScreen* GetHudLayoutScreen()
-        {
-            var ptr = Plugin.GameGui.GetAddonByName("_HudLayoutScreen");
-            return ptr == nint.Zero ? null : (AddonHudLayoutScreen*)ptr.Address;
-        }
+        private static HudSnapRect Bounds(AtkResNode* node)
+            => new(new Vector2(node->X, node->Y), new Vector2(node->Width, node->Height));
 
-        private static AtkUnitBase* GetHudLayoutWindow()
-        {
-            var ptr = Plugin.GameGui.GetAddonByName("_HudLayoutWindow");
-            return ptr == nint.Zero ? null : (AtkUnitBase*)ptr.Address;
-        }
+        private static T* GetAddon<T>(string name) where T : unmanaged
+            => (T*)Plugin.GameGui.GetAddonByName(name).Address;
+
+        private static AddonHudLayoutScreen* GetHudLayoutScreen() => GetAddon<AddonHudLayoutScreen>("_HudLayoutScreen");
+
+        private static AtkUnitBase* GetHudLayoutWindow() => GetAddon<AtkUnitBase>("_HudLayoutWindow");
 
         private static AtkUnitBase* GetHudLayoutCallbackWindow()
         {
-            var ptr = Plugin.GameGui.GetAddonByName("HudLayout");
-            if (ptr != nint.Zero)
-                return (AtkUnitBase*)ptr.Address;
-
-            return GetHudLayoutWindow();
+            var window = GetAddon<AtkUnitBase>("HudLayout");
+            return window != null ? window : GetHudLayoutWindow();
         }
 
         private static bool TryGetSelected(
@@ -387,15 +322,6 @@ namespace HudNudge
             return true;
         }
 
-        private static void MoveOverlayByDelta(AddonHudLayoutScreen* screen, int dx, int dy)
-        {
-            if (screen->SelectedOverlayNode == null)
-                return;
-
-            var node = &screen->SelectedOverlayNode->AtkResNode;
-            node->SetPositionFloat(node->X + dx, node->Y + dy);
-        }
-
         private static void MarkChanged(MoveableAddonInfoStruct* info)
         {
             info->PositionHasChanged = 1;
@@ -409,114 +335,25 @@ namespace HudNudge
         private static void ActivateSaveButton()
         {
             var window = GetHudLayoutWindow();
+            var button = window == null ? null : window->GetComponentByNodeId(SaveButtonNodeId);
 
-            if (window == null || window->RootNode == null)
-                return;
-
-            var node = FindNode(window->RootNode, SaveButtonNodeId);
-
-            if (node == null || (int)node->Type != 1001)
-                return;
-
-            var component = ((AtkComponentNode*)node)->Component;
-
-            if (component == null)
-                return;
-
-            component->SetEnabledState(true);
+            if (button != null)
+                button->SetEnabledState(true);
         }
 
-        private static void ApplyAnchorOffset(string anchor, AtkResNode* node, ref float x, ref float y)
+        /// <summary>How far the anchor point is from the overlay's top left corner.</summary>
+        private static Vector2 AnchorOffset(string anchor, AtkResNode* node)
         {
-            switch (anchor)
+            var fraction = anchor switch
             {
-                case "TopRight":
-                    x += node->Width;
-                    break;
+                "TopRight" => new Vector2(1, 0),
+                "BottomLeft" => new Vector2(0, 1),
+                "BottomRight" => new Vector2(1, 1),
+                "Center" => new Vector2(0.5f, 0.5f),
+                _ => Vector2.Zero,
+            };
 
-                case "BottomLeft":
-                    y += node->Height;
-                    break;
-
-                case "BottomRight":
-                    x += node->Width;
-                    y += node->Height;
-                    break;
-
-                case "Center":
-                    x += node->Width / 2f;
-                    y += node->Height / 2f;
-                    break;
-            }
-        }
-
-        private static void ApplyReverseAnchorOffset(string anchor, AtkResNode* node, ref float x, ref float y)
-        {
-            switch (anchor)
-            {
-                case "TopRight":
-                    x -= node->Width;
-                    break;
-
-                case "BottomLeft":
-                    y -= node->Height;
-                    break;
-
-                case "BottomRight":
-                    x -= node->Width;
-                    y -= node->Height;
-                    break;
-
-                case "Center":
-                    x -= node->Width / 2f;
-                    y -= node->Height / 2f;
-                    break;
-            }
-        }
-
-        private static AtkResNode* FindNode(AtkResNode* node, uint id)
-        {
-            if (node == null)
-                return null;
-
-            if (node->NodeId == id)
-                return node;
-
-            for (var child = node->ChildNode; child != null; child = child->PrevSiblingNode)
-            {
-                var found = FindNode(child, id);
-
-                if (found != null)
-                    return found;
-            }
-
-            return null;
-        }
-
-        private static void CollectBounds(AtkResNode* node, List<HudSnapRect> result, AtkResNode* selectedNode)
-        {
-            if (node == null)
-                return;
-
-            if (node != selectedNode && IsVisibleHudElement(node))
-            {
-                result.Add(new HudSnapRect(
-                               $"node_{node->NodeId}",
-                               node->X,
-                               node->Y,
-                               node->Width,
-                               node->Height));
-            }
-
-            for (var child = node->ChildNode; child != null; child = child->PrevSiblingNode)
-                CollectBounds(child, result, selectedNode);
-        }
-
-        private static bool IsVisibleHudElement(AtkResNode* node)
-        {
-            return node->IsVisible()
-                   && node->NodeId >= HudNodeIdMin
-                   && node->NodeId <= HudNodeIdMax;
+            return fraction * new Vector2(node->Width, node->Height);
         }
 
         /// <summary>
@@ -560,7 +397,7 @@ namespace HudNudge
             if (!IsHudLayoutOpen || pendingRestore != null)
                 return;
 
-            FlushDrag(Dalamud.Bindings.ImGui.ImGui.GetTime());
+            FlushDrag(ImGui.GetTime());
 
             HudMove move;
             var taken = isRedo ? history.TryTakeRedo(out move) : history.TryTakeUndo(out move);
@@ -583,7 +420,7 @@ namespace HudNudge
                 return;
             }
 
-            pendingRestore = new PendingRestore(move, isRedo, Dalamud.Bindings.ImGui.ImGui.GetTime());
+            pendingRestore = new PendingRestore(move, isRedo, ImGui.GetTime());
             LogDebug($"{Verb(isRedo)}: selecting {move.Element.Name} (list id {hudId}).");
         }
 
@@ -598,7 +435,7 @@ namespace HudNudge
                 return;
             }
 
-            if (Dalamud.Bindings.ImGui.ImGui.GetTime() - pending.StartTime < SelectTimeout)
+            if (ImGui.GetTime() - pending.StartTime < SelectTimeout)
                 return;
 
             var selected = TryGetSelectedState(out var other, out _) ? other.Name : "nothing";
@@ -652,8 +489,8 @@ namespace HudNudge
         /// </summary>
         private void TrackNativeMoves()
         {
-            var now = Dalamud.Bindings.ImGui.ImGui.GetTime();
-            var mouseDown = Dalamud.Bindings.ImGui.ImGui.IsMouseDown(Dalamud.Bindings.ImGui.ImGuiMouseButton.Left);
+            var now = ImGui.GetTime();
+            var mouseDown = ImGui.IsMouseDown(ImGuiMouseButton.Left);
             var mouseReleased = wasLeftMouseDown && !mouseDown;
             wasLeftMouseDown = mouseDown;
 

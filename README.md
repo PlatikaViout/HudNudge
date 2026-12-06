@@ -37,11 +37,6 @@ The on-screen arrow buttons also repeat while held.
 ## Commands
 
 - `/hudnudge` opens the native HUD Layout editor.
-- `/hudnudge save` clicks the native HUD Layout save button.
-- `/hudnudge undo` restores the last tracked movement.
-- `/hudnudge redo` reapplies the last undone movement.
-- `/hudnudge move <dx> <dy>` moves the selected HUD element by a pixel delta. Alias: `delta`.
-- `/hudnudge position <x> <y>` places the selected HUD element at absolute top-left screen coordinates. Aliases: `pos`, `set`.
 
 ## Research tools
 

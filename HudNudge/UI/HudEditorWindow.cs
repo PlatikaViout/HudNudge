@@ -14,8 +14,6 @@ namespace HudNudge.Windows
         private const double SnapGuideDuration = 0.45;
         private const double SnapApplyDelay = 0.25;
         private const double SnapMoveWindow = 0.75;
-        private const double MoveButtonFirstRepeatDelay = 0.50;
-        private const double MoveButtonRepeatDelay = 0.10;
         private const float OffsetX = 0f;
         private const float OffsetY = 4f;
 
@@ -58,10 +56,7 @@ namespace HudNudge.Windows
         private double suppressSnapUntil;
         private double showSnapGuideUntil;
         private int observedHistoryRestoreVersion;
-        private string activeMoveButton = string.Empty;
-        private double moveButtonHoldStartTime;
-        private double lastMoveButtonRepeatTime;
-        private bool moveButtonMovedThisHold;
+        private readonly HoldRepeat moveButtonRepeat = new();
 
         private HudSnapResult activeSnap;
         private HudSnapResult lastVisibleSnap;
@@ -76,22 +71,16 @@ namespace HudNudge.Windows
             this.config = config;
 
             anchorIndex = Math.Max(0, Array.IndexOf(anchorKeys, config.Anchor));
-            HideExtraTitleBarButtons();
+
+            ShowCloseButton = false;
+            AllowPinning = false;
+            AllowClickthrough = false;
+            AllowBackgroundBlur = false;
 
             Flags |= ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.AlwaysAutoResize;
         }
 
         private static float Scale => ImGuiHelpers.GlobalScale;
-
-        internal void HideExtraTitleBarButtons()
-        {
-            ShowCloseButton = false;
-            AllowPinning = false;
-            AllowClickthrough = false;
-            AllowBackgroundBlur = false;
-            IsPinned = false;
-            IsClickthrough = false;
-        }
 
         public override void Draw()
         {
@@ -510,8 +499,8 @@ namespace HudNudge.Windows
 
         private void ApplySnap(HudSnapResult snap, double now)
         {
-            var moveX = (int)MathF.Round(snap.DeltaX);
-            var moveY = (int)MathF.Round(snap.DeltaY);
+            var moveX = (int)MathF.Round(snap.Delta.X);
+            var moveY = (int)MathF.Round(snap.Delta.Y);
 
             if (moveX != 0 || moveY != 0)
                 hudLayout.MoveSelected(moveX, moveY, HudMoveKind.Snap);
@@ -547,60 +536,32 @@ namespace HudNudge.Windows
 
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(gap, gap));
 
+            (int X, int Y)? held = null;
+
             ImGui.SetCursorPosX(startX + size + gap);
-            DrawMoveButton("##up", ImGuiDir.Up, 0, -step);
+            DrawMoveButton("##up", ImGuiDir.Up, (0, -step), ref held);
 
             ImGui.SetCursorPosX(startX);
-            DrawMoveButton("##left", ImGuiDir.Left, -step, 0);
+            DrawMoveButton("##left", ImGuiDir.Left, (-step, 0), ref held);
             ImGui.SameLine(0, size + gap * 2f);
-            DrawMoveButton("##right", ImGuiDir.Right, step, 0);
+            DrawMoveButton("##right", ImGuiDir.Right, (step, 0), ref held);
 
             ImGui.SetCursorPosX(startX + size + gap);
-            DrawMoveButton("##down", ImGuiDir.Down, 0, step);
+            DrawMoveButton("##down", ImGuiDir.Down, (0, step), ref held);
 
             ImGui.PopStyleVar();
+
+            if (moveButtonRepeat.Update(held.HasValue, ImGui.GetTime()) && held is { } move)
+                MoveSelectedFromButton(move.X, move.Y);
         }
 
-        private void DrawMoveButton(string label, ImGuiDir direction, int dx, int dy)
+        /// <summary>Draws an arrow button; while it's held down, <paramref name="held"/> is its move.</summary>
+        private static void DrawMoveButton(string label, ImGuiDir direction, (int X, int Y) move, ref (int X, int Y)? held)
         {
-            var pressed = ImGui.ArrowButton(label, direction);
-            var isHeld = ImGui.IsItemActive() && ImGui.IsMouseDown(ImGuiMouseButton.Left);
-            var now = ImGui.GetTime();
+            ImGui.ArrowButton(label, direction);
 
-            if (isHeld)
-            {
-                if (activeMoveButton != label)
-                {
-                    activeMoveButton = label;
-                    moveButtonHoldStartTime = now;
-                    lastMoveButtonRepeatTime = now;
-                    moveButtonMovedThisHold = false;
-                }
-
-                if (!moveButtonMovedThisHold)
-                {
-                    MoveSelectedFromButton(dx, dy);
-                    moveButtonMovedThisHold = true;
-                    return;
-                }
-
-                if (now - moveButtonHoldStartTime < MoveButtonFirstRepeatDelay
-                    || now - lastMoveButtonRepeatTime < MoveButtonRepeatDelay)
-                    return;
-
-                MoveSelectedFromButton(dx, dy);
-                lastMoveButtonRepeatTime = now;
-                return;
-            }
-
-            if (pressed && activeMoveButton != label)
-                MoveSelectedFromButton(dx, dy);
-
-            if (activeMoveButton == label && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
-            {
-                activeMoveButton = string.Empty;
-                moveButtonMovedThisHold = false;
-            }
+            if (ImGui.IsItemActive())
+                held = move;
         }
 
         private void MoveSelectedFromButton(int dx, int dy)
@@ -641,41 +602,16 @@ namespace HudNudge.Windows
 
             var start = viewport.Pos;
             var end = viewport.Pos + viewport.Size;
+            var target = snap.Target;
 
-            if (MathF.Abs(snap.DeltaX) > 0.01f)
-            {
-                drawList.AddLine(
-                    new Vector2(snap.TargetX, start.Y),
-                    new Vector2(snap.TargetX, end.Y),
-                    guideColor,
-                    1.5f);
-            }
+            if (MathF.Abs(snap.Delta.X) > 0.01f)
+                drawList.AddLine(new Vector2(target.X, start.Y), new Vector2(target.X, end.Y), guideColor, 1.5f);
 
-            if (MathF.Abs(snap.DeltaY) > 0.01f)
-            {
-                drawList.AddLine(
-                    new Vector2(start.X, snap.TargetY),
-                    new Vector2(end.X, snap.TargetY),
-                    guideColor,
-                    1.5f);
-            }
-
-            const float markerSize = 5f;
-            var target = new Vector2(snap.TargetX, snap.TargetY);
+            if (MathF.Abs(snap.Delta.Y) > 0.01f)
+                drawList.AddLine(new Vector2(start.X, target.Y), new Vector2(end.X, target.Y), guideColor, 1.5f);
 
             drawList.AddCircleFilled(target, 3f, pointColor);
-
-            drawList.AddLine(
-                new Vector2(target.X - markerSize, target.Y),
-                new Vector2(target.X + markerSize, target.Y),
-                pointColor,
-                1.5f);
-
-            drawList.AddLine(
-                new Vector2(target.X, target.Y - markerSize),
-                new Vector2(target.X, target.Y + markerSize),
-                pointColor,
-                1.5f);
+            DrawCrossLines(drawList, target, 5f, 1.5f, pointColor);
         }
 
         /// <summary>A position copied with the copy button, in the anchor it was copied with.</summary>
