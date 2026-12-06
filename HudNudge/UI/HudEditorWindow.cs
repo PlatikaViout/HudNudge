@@ -206,20 +206,17 @@ namespace HudNudge.Windows
 
             ImGui.SameLine();
             if (ImGuiComponents.IconButton("##copy", FontAwesomeIcon.Copy))
-                copiedPosition = new CopiedPosition(screenXInput, screenYInput, anchorIndex);
-            DrawItemTooltip("Copy this position.");
+                CopyPosition();
+            DrawItemTooltip("Copy this position (Ctrl+C).");
 
             ImGui.SameLine();
             ImGui.BeginDisabled(copiedPosition == null);
-            if (ImGuiComponents.IconButton("##paste", FontAwesomeIcon.Paste) && copiedPosition is { } copied)
-            {
-                hudLayout.SetSelectedScreenPosition(copied.X, copied.Y, anchorKeys[copied.AnchorIndex]);
-                positionInputsDirty = false;
-            }
+            if (ImGuiComponents.IconButton("##paste", FontAwesomeIcon.Paste))
+                PastePosition();
             ImGui.EndDisabled();
 
             if (copiedPosition is { } pasted)
-                DrawItemTooltip($"Paste {pasted.X}, {pasted.Y} ({anchorNames[pasted.AnchorIndex].ToLowerInvariant()}).");
+                DrawItemTooltip($"Paste {pasted.X}, {pasted.Y} ({anchorNames[pasted.AnchorIndex].ToLowerInvariant()}) (Ctrl+V).");
 
             ImGui.EndDisabled();
         }
@@ -248,6 +245,23 @@ namespace HudNudge.Windows
 
             DrawUnit();
             return editing;
+        }
+
+        /// <summary>Remembers the selected element's position, in the current anchor.</summary>
+        public void CopyPosition()
+        {
+            if (inputsInitialized)
+                copiedPosition = new CopiedPosition(screenXInput, screenYInput, anchorIndex);
+        }
+
+        /// <summary>Moves the selected element to the copied position.</summary>
+        public void PastePosition()
+        {
+            if (copiedPosition is not { } copied)
+                return;
+
+            hudLayout.SetSelectedScreenPosition(copied.X, copied.Y, anchorKeys[copied.AnchorIndex]);
+            positionInputsDirty = false;
         }
 
         private void ApplyPositionInputs()

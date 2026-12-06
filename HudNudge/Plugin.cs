@@ -44,6 +44,8 @@ public unsafe sealed class Plugin : IDalamudPlugin
     private readonly HoldRepeat movementRepeat = new();
     private bool undoKeysHeld;
     private bool redoKeysHeld;
+    private bool copyKeysHeld;
+    private bool pasteKeysHeld;
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
@@ -105,7 +107,9 @@ public unsafe sealed class Plugin : IDalamudPlugin
             return;
 
         if (HandleHotkey(VirtualKey.Z, ref undoKeysHeld, hudLayout.UndoLastMove)
-            || HandleHotkey(VirtualKey.Y, ref redoKeysHeld, hudLayout.RedoLastMove))
+            || HandleHotkey(VirtualKey.Y, ref redoKeysHeld, hudLayout.RedoLastMove)
+            || HandleHotkey(VirtualKey.C, ref copyKeysHeld, hudEditorWindow.CopyPosition)
+            || HandleHotkey(VirtualKey.V, ref pasteKeysHeld, hudEditorWindow.PastePosition))
             return;
 
         var left = IsPhysicalKeyDown(VirtualKey.LEFT);

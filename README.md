@@ -10,7 +10,7 @@ HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to u
 - Supports configurable movement step size.
 - Tracks undo and redo for HudNudge moves and native HUD Layout drags, with Ctrl+Z and Ctrl+Y.
 - Lets you edit the selected element position by anchor point: top left, top right, bottom left, bottom right or center. Press Enter in X or Y to apply, or scroll the mouse wheel over them to nudge.
-- Copies one element's position and pastes it onto another.
+- Copies one element's position and pastes it onto another, with the buttons or Ctrl+C and Ctrl+V.
 - Snaps HUD elements to nearby HUD elements, the screen center, or both, within a configurable distance.
 - Temporarily enables snapping with Shift, or keeps snapping enabled while dragging.
 - Remembers your step size, anchor and snap settings between sessions.
@@ -24,6 +24,8 @@ These work while HUD Layout is open and you're not typing in a text field.
 | Arrow keys | Move the selected element by the step size. Hold to repeat. |
 | Ctrl+Z | Undo the last move. |
 | Ctrl+Y | Redo the last undone move. |
+| Ctrl+C | Copy the selected element's position. |
+| Ctrl+V | Move the selected element to the copied position. |
 | Shift (hold) | Snap while dragging, even when snapping is off. |
 
 The on-screen arrow buttons also repeat while held.
@@ -32,7 +34,7 @@ The on-screen arrow buttons also repeat while held.
 
 - Each step is one move of one element: a drag, a burst of arrow-key or arrow-button nudges, or typed coordinates. A snap belongs to the move before it.
 - Undo/redo first selects the moved element through the native HUD editor list. If it can't be selected, the step stays in the history and the editor window says so; select the element yourself and press Undo again.
-- The history starts fresh every time HUD Layout opens, because closing it saves or discards the changes.
+- The history starts fresh every time HUD Layout opens or you switch to another HUD layout, because both save or discard the changes.
 
 ## Commands
 
