@@ -176,11 +176,7 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
-        if (hudLayout.IsHudLayoutOpen)
-        {
-            hudLayout.ContinuePendingUndoRestore();
-            hudLayout.UpdateExternalMovementTracking();
-        }
+        hudLayout.Update();
 
         if (!ShouldHandleKeyboardMovement())
             return;

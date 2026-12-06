@@ -158,6 +158,9 @@ namespace HudNudge.Windows
                 hudLayout.RedoLastMove();
             }
 
+            if (!string.IsNullOrEmpty(hudLayout.HistoryMessage))
+                ImGui.TextColored(new Vector4(1f, 0.6f, 0.3f, 1f), hudLayout.HistoryMessage);
+
             ImGui.Separator();
         }
 
@@ -333,7 +336,7 @@ namespace HudNudge.Windows
             var moveY = (int)MathF.Round(snap.DeltaY);
 
             if (moveX != 0 || moveY != 0)
-                hudLayout.MoveSelected(moveX, moveY);
+                hudLayout.MoveSelected(moveX, moveY, HudMoveKind.Snap);
 
             lastVisibleSnap = snap;
             showSnapGuideUntil = now + SnapGuideDuration;

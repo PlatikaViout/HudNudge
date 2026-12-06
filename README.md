@@ -13,7 +13,11 @@ HudNudge is a Dalamud plugin that makes the native HUD Layout editor easier to u
 - Temporarily enables snapping with Shift, or keeps snapping enabled while dragging.
 - Includes debug tools for HUD element selection and HUD Layout event logging.
 
-Undo/redo reselects the moved element through the native HUD editor list. HudNudge reads the list entries from the game's HUD layout data, so opening HUD Layout needs no scan.
+### Undo and redo
+
+- Each step is one move of one element: a drag, a burst of arrow-key or arrow-button nudges, or typed coordinates. A snap belongs to the move before it.
+- Undo/redo first selects the moved element, through the native HUD editor list, or by clicking it when the list can't. If it can't be selected, the step stays in the history and the editor window says so; select the element yourself and press Undo again.
+- The history starts fresh every time HUD Layout opens, because closing it saves or discards the changes.
 
 ## Commands
 

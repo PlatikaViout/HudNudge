@@ -8,13 +8,11 @@ using System.Numerics;
 
 namespace HudNudge
 {
-    public readonly record struct HudEditorElement(uint Id, string AddonName);
-
-    public readonly record struct HudUndoEntry(
-        Vector2 Position,
-        uint NodeId,
-        ushort AddonId,
-        string Name);
+    /// <summary>
+    /// An entry of the game's HUD layout table: the addon, its Hud sheet row, and its position in the
+    /// table. One of the two numbers is the id the HUD editor list selects it by.
+    /// </summary>
+    public readonly record struct HudEditorElement(uint Id, string AddonName, int TableIndex);
 
     public unsafe sealed class HudLayoutController
     {
@@ -22,30 +20,43 @@ namespace HudNudge
         private const int HudNodeIdMin = 20000;
         private const int HudNodeIdMax = 20100;
         private const int MinSnapNodeSize = 20;
-        private const int MaxUndoHistory = 100;
-        private const int UndoRestoreMaxWaitFrames = 30;
-        private const double VanillaMoveSettleDelay = 0.35;
+
+        // How long to wait for a selection to show before trying the next way.
+        private const int ListSelectWaitFrames = 8;
+        private const int ClickSelectWaitFrames = 12;
+
+        // A native move without the mouse ends after the element stays put this long (seconds).
+        private const double DragSettleDelay = 0.35;
 
         public bool IsHudLayoutOpen => Plugin.GameGui.GetAddonByName("_HudLayoutScreen") != nint.Zero;
 
-        private readonly List<HudUndoEntry> undoHistory = new();
-        private readonly List<HudUndoEntry> redoHistory = new();
-        private string lastUndoReason = string.Empty;
+        private readonly HudUndoHistory history = new();
         private List<HudEditorElement>? hudEditorElements;
-        private Dictionary<string, uint>? hudEditorIdsByAddonName;
-        private HudUndoEntry? pendingUndoRestore;
-        private bool pendingUndoRestoreIsRedo;
-        private HudUndoEntry? lastObservedEntry;
-        private HudUndoEntry? pendingVanillaMoveStart;
-        private HudUndoEntry? pendingVanillaMoveLatest;
-        private int pendingUndoRestoreWaitFrames;
-        private double lastVanillaMoveTime;
-        private bool wasLeftMouseDown;
-        private bool isRestoringUndo;
-        private bool suppressNextObservedMovement;
+        private Dictionary<string, HudEditorElement>? hudEditorElementsByName;
 
-        public int UndoCount => undoHistory.Count + (pendingUndoRestore.HasValue ? 1 : 0);
-        public int RedoCount => redoHistory.Count;
+        // Which id the HUD editor list turned out to select by (ListRowId until seen otherwise).
+        private SelectMethod listIdMethod = SelectMethod.ListRowId;
+        private PendingRestore? pendingRestore;
+
+        // The selected element as last seen, and the start of a native move in progress.
+        private HudElementRef? observedElement;
+        private Vector2 observedPosition;
+        private Vector2? dragStart;
+        private double lastDragMoveTime;
+
+        private bool wasLeftMouseDown;
+        private bool wasHudLayoutOpen;
+
+        // Moves made by undo/redo themselves are not recorded.
+        private bool isRestoring;
+
+        // A step waiting for its element to be selected still counts on its stack.
+        public int UndoCount => history.UndoCount + (pendingRestore is { IsRedo: false } ? 1 : 0);
+        public int RedoCount => history.RedoCount + (pendingRestore is { IsRedo: true } ? 1 : 0);
+
+        /// <summary>Why the last undo/redo didn't happen, for the editor window; empty otherwise.</summary>
+        public string HistoryMessage { get; private set; } = string.Empty;
+
         public bool LogHudNudgeDebugActions { get; set; }
         public int HistoryRestoreVersion { get; private set; }
 
@@ -126,7 +137,11 @@ namespace HudNudge
             }
         }
 
-        public void MoveSelected(int dx, int dy)
+        /// <summary>
+        /// Moves the selected element and records the move as an undo step (not while undo/redo itself
+        /// moves it). <paramref name="kind"/> decides what the step merges with.
+        /// </summary>
+        public void MoveSelected(int dx, int dy, HudMoveKind kind = HudMoveKind.Nudge)
         {
             if (dx == 0 && dy == 0)
                 return;
@@ -139,12 +154,27 @@ namespace HudNudge
             if (!TryGetSelected(screen, out var info, out var unit))
                 return;
 
-            RecordUndoSnapshot();
+            var now = Dalamud.Bindings.ImGui.ImGui.GetTime();
+
+            // A native drag still in progress is its own step, before this one.
+            FlushDrag(now);
+
+            var hasFrom = TryGetSelectedState(out var element, out var from);
+
             MoveOverlayByDelta(screen, dx, dy);
             unit->SetPosition((short)(unit->X + dx), (short)(unit->Y + dy));
-            suppressNextObservedMovement = true;
             MarkChanged(info);
             ActivateSaveButton();
+
+            if (!hasFrom || !TryGetSelectedState(out _, out var to))
+                return;
+
+            // Our move, not the native editor's: don't let the tracker record it again.
+            observedElement = element;
+            observedPosition = to;
+
+            if (!isRestoring)
+                Record(new HudMove(element, from, to, kind), now);
         }
 
         public void ClickHudSave()
@@ -171,14 +201,10 @@ namespace HudNudge
             return true;
         }
 
-        private bool TrySelectHudEditorElementByName(string addonName)
+        private bool TryGetHudEditorElement(string addonName, out HudEditorElement element)
         {
             EnsureHudEditorElements();
-
-            if (!hudEditorIdsByAddonName!.TryGetValue(addonName, out var hudId))
-                return false;
-
-            return SelectHudEditorElementById(hudId);
+            return hudEditorElementsByName!.TryGetValue(addonName, out element);
         }
 
         private void EnsureHudEditorElements()
@@ -187,7 +213,7 @@ namespace HudNudge
                 return;
 
             hudEditorElements = new List<HudEditorElement>();
-            hudEditorIdsByAddonName = new Dictionary<string, uint>(StringComparer.Ordinal);
+            hudEditorElementsByName = new Dictionary<string, HudEditorElement>(StringComparer.Ordinal);
 
             try
             {
@@ -197,17 +223,22 @@ namespace HudNudge
                     return;
                 }
 
-                foreach (ref readonly var entry in HudLayoutAddon.GetSpan())
+                var table = HudLayoutAddon.GetSpan();
+
+                for (var i = 0; i < table.Length; i++)
                 {
+                    ref readonly var entry = ref table[i];
+
                     if (!entry.AddonName.HasValue)
                         continue;
 
                     var name = entry.AddonName.ToString();
+                    var element = new HudEditorElement(entry.HudRowId, name, i);
 
-                    if (string.IsNullOrWhiteSpace(name) || !hudEditorIdsByAddonName.TryAdd(name, entry.HudRowId))
+                    if (string.IsNullOrWhiteSpace(name) || !hudEditorElementsByName.TryAdd(name, element))
                         continue;
 
-                    hudEditorElements.Add(new HudEditorElement(entry.HudRowId, name));
+                    hudEditorElements.Add(element);
                 }
 
                 hudEditorElements.Sort((a, b) => a.Id != b.Id
@@ -283,7 +314,7 @@ namespace HudNudge
             return true;
         }
 
-        public bool SetSelectedScreenPosition(float x, float y, string anchor = "TopLeft")
+        public bool SetSelectedScreenPosition(float x, float y, string anchor = "TopLeft", HudMoveKind kind = HudMoveKind.Nudge)
         {
             if (!TryGetSelectedOverlay(out _, out var node))
                 return false;
@@ -296,7 +327,7 @@ namespace HudNudge
             var dx = (int)MathF.Round(targetX - node->X);
             var dy = (int)MathF.Round(targetY - node->Y);
 
-            MoveSelected(dx, dy);
+            MoveSelected(dx, dy, kind);
             return true;
         }
 
@@ -558,239 +589,311 @@ namespace HudNudge
             return true;
         }
 
-        public void UndoLastMove()
+        /// <summary>
+        /// Once per frame. Starts a fresh history each time the HUD editor opens (closing it saves or
+        /// discards the changes, so old steps no longer match), finishes a pending undo/redo, and
+        /// records moves made with the native editor.
+        /// </summary>
+        public void Update()
         {
-            if (pendingUndoRestore.HasValue)
+            var isOpen = IsHudLayoutOpen;
+
+            if (isOpen != wasHudLayoutOpen)
             {
-                RestorePosition(pendingUndoRestore.Value, pendingUndoRestoreIsRedo);
+                wasHudLayoutOpen = isOpen;
+                ResetHistory(isOpen ? "HUD editor opened" : "HUD editor closed");
+            }
+
+            if (!isOpen)
+                return;
+
+            ContinuePendingRestore();
+            TrackNativeMoves();
+        }
+
+        public void UndoLastMove() => StartRestore(false);
+
+        public void RedoLastMove() => StartRestore(true);
+
+        private void ResetHistory(string reason)
+        {
+            history.Clear();
+            pendingRestore = null;
+            observedElement = null;
+            dragStart = null;
+            HistoryMessage = string.Empty;
+            LogDebug($"Undo history cleared: {reason}.");
+        }
+
+        private void StartRestore(bool isRedo)
+        {
+            if (!IsHudLayoutOpen || pendingRestore != null)
+                return;
+
+            FlushDrag(Dalamud.Bindings.ImGui.ImGui.GetTime());
+
+            HudMove move;
+            var taken = isRedo ? history.TryTakeRedo(out move) : history.TryTakeUndo(out move);
+
+            if (!taken)
+                return;
+
+            HistoryMessage = string.Empty;
+
+            if (IsSelected(move.Element))
+            {
+                Apply(move, isRedo);
                 return;
             }
 
-            if (undoHistory.Count == 0)
-                return;
-
-            var entry = undoHistory[^1];
-            undoHistory.RemoveAt(undoHistory.Count - 1);
-            lastUndoReason = string.Empty;
-            RestorePosition(entry, false);
+            // Select the element first; ContinuePendingRestore applies the move once it is selected.
+            pendingRestore = new PendingRestore(move, isRedo, BuildSelectAttempts(move.Element));
+            NextSelectAttempt();
         }
 
-        public void RedoLastMove()
+        /// <summary>
+        /// Ways to select an element, best first. The HUD editor list is told which entry to select with
+        /// an id. The game's HUD layout table has two candidates for that id (its Hud sheet row and its
+        /// position in the table); whichever is seen to work is tried first from then on. Clicking the
+        /// element's overlay comes last, as it only works when the element is visible and not covered.
+        /// </summary>
+        private Queue<SelectAttempt> BuildSelectAttempts(HudElementRef element)
         {
-            if (redoHistory.Count == 0)
-                return;
+            var attempts = new List<SelectAttempt>();
 
-            var entry = redoHistory[^1];
-            redoHistory.RemoveAt(redoHistory.Count - 1);
-            RestorePosition(entry, true);
-        }
-
-        public void ContinuePendingUndoRestore()
-        {
-            if (!pendingUndoRestore.HasValue)
-                return;
-
-            var entry = pendingUndoRestore.Value;
-            if (TryGetSelectedOverlay(out var selectedUnit, out _)
-                && IsSameHudElement(entry, selectedUnit))
+            if (TryGetHudEditorElement(element.Name, out var listEntry))
             {
-                RestorePosition(entry, pendingUndoRestoreIsRedo);
-                pendingUndoRestoreWaitFrames = 0;
+                var byRow = new SelectAttempt(SelectMethod.ListRowId, listEntry.Id);
+                var byIndex = new SelectAttempt(SelectMethod.ListTableIndex, (uint)listEntry.TableIndex);
+
+                if (byRow.Value == byIndex.Value)
+                {
+                    attempts.Add(byRow);
+                }
+                else if (listIdMethod == SelectMethod.ListTableIndex)
+                {
+                    attempts.Add(byIndex);
+                    attempts.Add(byRow);
+                }
+                else
+                {
+                    attempts.Add(byRow);
+                    attempts.Add(byIndex);
+                }
+            }
+
+            attempts.Add(new SelectAttempt(SelectMethod.ClickOverlay, element.NodeId));
+            return new Queue<SelectAttempt>(attempts);
+        }
+
+        private void NextSelectAttempt()
+        {
+            var pending = pendingRestore!;
+
+            while (pending.Attempts.Count > 0)
+            {
+                var attempt = pending.Attempts.Dequeue();
+                pending.Current = attempt;
+                pending.Frames = 0;
+
+                var fired = attempt.Method == SelectMethod.ClickOverlay
+                                ? TryClickHudElementOverlay(attempt.Value)
+                                : SelectHudEditorElementById(attempt.Value);
+
+                if (fired)
+                {
+                    LogDebug($"{Verb(pending.IsRedo)}: selecting {pending.Move.Element.Name} ({attempt}).");
+                    return;
+                }
+            }
+
+            FailRestore();
+        }
+
+        private void ContinuePendingRestore()
+        {
+            if (pendingRestore is not { } pending)
+                return;
+
+            if (IsSelected(pending.Move.Element))
+            {
+                LearnListIdMethod(pending.Current);
+                Apply(pending.Move, pending.IsRedo);
                 return;
             }
 
-            pendingUndoRestoreWaitFrames++;
-            if (pendingUndoRestoreWaitFrames > UndoRestoreMaxWaitFrames)
-            {
-                LogDebug($"Undo restore timed out waiting for {entry.Name}.");
-                pendingUndoRestore = null;
-                pendingUndoRestoreIsRedo = false;
-                pendingUndoRestoreWaitFrames = 0;
-            }
+            pending.Frames++;
+
+            var wait = pending.Current.Method == SelectMethod.ClickOverlay ? ClickSelectWaitFrames : ListSelectWaitFrames;
+
+            if (pending.Frames < wait)
+                return;
+
+            var selected = TryGetSelectedState(out var other, out _) ? other.Name : "nothing";
+            LogDebug($"{Verb(pending.IsRedo)}: {pending.Current} selected {selected}, not {pending.Move.Element.Name}.");
+            NextSelectAttempt();
         }
 
-        public void UpdateExternalMovementTracking()
+        /// <summary>Remembers which list id worked, so it is tried first next time.</summary>
+        private void LearnListIdMethod(SelectAttempt attempt)
+        {
+            if (attempt.Method == SelectMethod.ClickOverlay || attempt.Method == listIdMethod)
+                return;
+
+            listIdMethod = attempt.Method;
+            Plugin.Log.Information($"HUD editor list selects by {(attempt.Method == SelectMethod.ListRowId ? "Hud sheet row" : "HUD layout table position")}.");
+        }
+
+        private void Apply(HudMove move, bool isRedo)
+        {
+            var target = isRedo ? move.To : move.From;
+            bool moved;
+
+            isRestoring = true;
+            try
+            {
+                moved = SetSelectedScreenPosition(target.X, target.Y);
+            }
+            finally
+            {
+                isRestoring = false;
+            }
+
+            pendingRestore = null;
+
+            if (!moved)
+            {
+                history.Return(move, isRedo);
+                HistoryMessage = $"{Verb(isRedo)} failed: {move.Element.Name} could not be moved.";
+                Plugin.Log.Warning(HistoryMessage);
+                return;
+            }
+
+            history.Applied(move, isRedo);
+            HistoryRestoreVersion++;
+            LogDebug($"{Verb(isRedo)}: {move}. Undo left: {UndoCount}. Redo left: {RedoCount}.");
+        }
+
+        /// <summary>The element could not be selected: the step stays in the history for another try.</summary>
+        private void FailRestore()
+        {
+            var pending = pendingRestore!;
+            pendingRestore = null;
+            history.Return(pending.Move, pending.IsRedo);
+
+            HistoryMessage = $"Couldn't select {pending.Move.Element.Name}. Select it, then press {Verb(pending.IsRedo)} again.";
+            Plugin.Log.Warning($"{Verb(pending.IsRedo)}: could not select {pending.Move.Element}.");
+        }
+
+        /// <summary>
+        /// Records moves made with the native editor (dragging, its own keyboard moves) by watching the
+        /// selected element's overlay. A drag is one step: it ends when the mouse is released or, for
+        /// moves without the mouse, once the element has stayed put for a moment.
+        /// </summary>
+        private void TrackNativeMoves()
         {
             var now = Dalamud.Bindings.ImGui.ImGui.GetTime();
-            var isLeftMouseDown = Dalamud.Bindings.ImGui.ImGui.IsMouseDown(Dalamud.Bindings.ImGui.ImGuiMouseButton.Left);
-            var leftMouseReleased = wasLeftMouseDown && !isLeftMouseDown;
-            wasLeftMouseDown = isLeftMouseDown;
+            var mouseDown = Dalamud.Bindings.ImGui.ImGui.IsMouseDown(Dalamud.Bindings.ImGui.ImGuiMouseButton.Left);
+            var mouseReleased = wasLeftMouseDown && !mouseDown;
+            wasLeftMouseDown = mouseDown;
 
-            if (!TryCreateUndoEntry(out var current))
+            if (!TryGetSelectedState(out var element, out var position))
             {
-                FlushPendingVanillaMove();
-                lastObservedEntry = null;
-                suppressNextObservedMovement = false;
+                FlushDrag(now);
+                observedElement = null;
                 return;
             }
 
-            if (!lastObservedEntry.HasValue || !IsSameUndoTarget(lastObservedEntry.Value, current))
+            if (observedElement is not { } previous || !previous.IsSame(element))
             {
-                FlushPendingVanillaMove();
-                lastObservedEntry = current;
-                suppressNextObservedMovement = false;
+                FlushDrag(now);
+                observedElement = element;
+                observedPosition = position;
                 return;
             }
 
-            var previous = lastObservedEntry.Value;
-            if (Vector2.DistanceSquared(previous.Position, current.Position) < 0.01f)
+            // Selection jumps while an undo selects its element aren't moves. (Our own moves update the
+            // observed position themselves, in MoveSelected.)
+            if (pendingRestore != null)
             {
-                if (pendingVanillaMoveStart.HasValue
-                    && (leftMouseReleased || now - lastVanillaMoveTime >= VanillaMoveSettleDelay))
-                {
-                    FlushPendingVanillaMove();
-                }
-
+                observedPosition = position;
                 return;
             }
 
-            if (suppressNextObservedMovement || isRestoringUndo)
+            if (Vector2.DistanceSquared(observedPosition, position) >= 0.01f)
             {
-                suppressNextObservedMovement = false;
-                lastObservedEntry = current;
+                dragStart ??= observedPosition;
+                lastDragMoveTime = now;
+                observedPosition = position;
+            }
+
+            if (dragStart.HasValue && (mouseReleased || (!mouseDown && now - lastDragMoveTime >= DragSettleDelay)))
+                FlushDrag(now);
+        }
+
+        private void FlushDrag(double now)
+        {
+            if (dragStart is not { } start || observedElement is not { } element)
+            {
+                dragStart = null;
                 return;
             }
 
-            pendingVanillaMoveStart ??= previous;
-            pendingVanillaMoveLatest = current;
-            lastVanillaMoveTime = now;
-            lastObservedEntry = current;
-
-            if (leftMouseReleased)
-                FlushPendingVanillaMove();
+            dragStart = null;
+            Record(new HudMove(element, start, observedPosition, HudMoveKind.Drag), now);
         }
 
-        private void RecordUndoSnapshot()
+        private void Record(HudMove move, double now)
         {
-            FlushPendingVanillaMove();
-
-            if (isRestoringUndo || !TryCreateUndoEntry(out var entry))
-                return;
-
-            RecordUndoEntry(entry, "HudNudge move", true);
-        }
-
-        private void FlushPendingVanillaMove()
-        {
-            if (!pendingVanillaMoveStart.HasValue)
-                return;
-
-            var start = pendingVanillaMoveStart.Value;
-            var latest = pendingVanillaMoveLatest ?? start;
-            pendingVanillaMoveStart = null;
-            pendingVanillaMoveLatest = null;
-
-            if (Vector2.DistanceSquared(start.Position, latest.Position) < 0.01f)
-                return;
-
-            RecordUndoEntry(start, "vanilla move", false);
-        }
-
-        private void RecordUndoEntry(HudUndoEntry entry, string reason, bool skipSameTarget)
-        {
-            if (skipSameTarget
-                && undoHistory.Count > 0
-                && lastUndoReason == reason
-                && IsSameUndoTarget(undoHistory[^1], entry))
+            if (history.Record(move, now))
             {
-                return;
+                HistoryMessage = string.Empty;
+                LogDebug($"Undo step: {move}. Undo count: {UndoCount}.");
             }
-
-            PushUndoEntry(entry, reason, true);
         }
 
-        private void PushUndoEntry(HudUndoEntry entry, string reason, bool clearRedo)
+        private bool IsSelected(HudElementRef element)
+            => TryGetSelectedState(out var selected, out _) && selected.IsSame(element);
+
+        private static bool TryGetSelectedState(out HudElementRef element, out Vector2 position)
         {
-            undoHistory.Add(entry);
-            lastUndoReason = reason;
-
-            if (clearRedo)
-                redoHistory.Clear();
-
-            if (undoHistory.Count > MaxUndoHistory)
-                undoHistory.RemoveAt(0);
-
-            LogDebug($"Undo write ({reason}): {FormatUndoEntry(entry)}. Undo count: {UndoCount}.");
-        }
-
-        private void PushRedoEntry(HudUndoEntry entry)
-        {
-            redoHistory.Add(entry);
-
-            if (redoHistory.Count > MaxUndoHistory)
-                redoHistory.RemoveAt(0);
-        }
-
-        private static bool IsSameUndoTarget(HudUndoEntry left, HudUndoEntry right)
-        {
-            if (left.AddonId == right.AddonId && left.AddonId != 0)
-                return true;
-
-            return left.Name.Equals(right.Name, StringComparison.Ordinal);
-        }
-
-        private bool TryCreateUndoEntry(out HudUndoEntry entry)
-        {
-            entry = default;
+            element = default;
+            position = default;
 
             if (!TryGetSelectedOverlay(out var unit, out var node))
                 return false;
 
-            entry = new HudUndoEntry(
-                new Vector2(node->X, node->Y),
-                node->NodeId,
-                unit->Id,
-                unit->NameString);
+            element = new HudElementRef(unit->Id, unit->NameString, node->NodeId);
+            position = new Vector2(node->X, node->Y);
             return true;
         }
 
-        private void RestorePosition(HudUndoEntry entry, bool isRedo)
+        private static string Verb(bool isRedo) => isRedo ? "Redo" : "Undo";
+
+        private enum SelectMethod
         {
-            if (TryGetSelectedOverlay(out var selectedUnit, out _)
-                && IsSameHudElement(entry, selectedUnit))
-            {
-                if (TryCreateUndoEntry(out var inverseEntry))
-                {
-                    if (isRedo)
-                        PushUndoEntry(inverseEntry, "redo inverse", false);
-                    else
-                        PushRedoEntry(inverseEntry);
-                }
-
-                isRestoringUndo = true;
-                SetSelectedScreenPosition(entry.Position.X, entry.Position.Y);
-                isRestoringUndo = false;
-                pendingUndoRestore = null;
-                pendingUndoRestoreIsRedo = false;
-                HistoryRestoreVersion++;
-                LogDebug($"{(isRedo ? "Redo" : "Undo")}: restored {FormatUndoEntry(entry)}. Undo left: {UndoCount}. Redo left: {RedoCount}.");
-                return;
-            }
-
-            // The target is not selected yet: select it, then finish the restore in ContinuePendingUndoRestore.
-            pendingUndoRestore = entry;
-            pendingUndoRestoreIsRedo = isRedo;
-            pendingUndoRestoreWaitFrames = 0;
-
-            if (TrySelectHudEditorElementByName(entry.Name))
-            {
-                LogDebug($"{(isRedo ? "Redo" : "Undo")}: selecting {entry.Name} in the HUD editor list.");
-            }
-            else if (!TryClickHudElementOverlay(entry.NodeId))
-            {
-                LogDebug($"{(isRedo ? "Redo" : "Undo")}: could not select {entry.Name}.");
-            }
+            ListRowId,
+            ListTableIndex,
+            ClickOverlay,
         }
 
-        private static bool IsSameHudElement(HudUndoEntry entry, AtkUnitBase* unit)
+        private readonly record struct SelectAttempt(SelectMethod Method, uint Value)
         {
-            if (entry.AddonId != 0 && unit->Id == entry.AddonId)
-                return true;
-
-            return unit->NameString.Equals(entry.Name, StringComparison.Ordinal);
+            public override string ToString() => Method switch
+            {
+                SelectMethod.ListRowId => $"list id {Value} (Hud row)",
+                SelectMethod.ListTableIndex => $"list id {Value} (table position)",
+                _ => $"click on overlay node {Value}",
+            };
         }
 
-        private static string FormatUndoEntry(HudUndoEntry entry)
-            => $"{entry.Name} (addon {entry.AddonId}, node {entry.NodeId}) at ({entry.Position.X}, {entry.Position.Y})";
+        private sealed class PendingRestore(HudMove move, bool isRedo, Queue<SelectAttempt> attempts)
+        {
+            public HudMove Move { get; } = move;
+            public bool IsRedo { get; } = isRedo;
+            public Queue<SelectAttempt> Attempts { get; } = attempts;
+            public SelectAttempt Current { get; set; }
+            public int Frames { get; set; }
+        }
     }
 }

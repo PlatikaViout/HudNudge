@@ -103,7 +103,7 @@ namespace HudNudge.Windows
         }
 
         private static string FormatHudEditorElement(HudEditorElement element)
-            => $"#{element.Id} {element.AddonName}";
+            => $"#{element.Id} (table {element.TableIndex}) {element.AddonName}";
 
         private static void DrawSectionHeader(string label)
         {
