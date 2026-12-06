@@ -37,6 +37,8 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     public readonly WindowSystem WindowSystem = new("HudNudge");
 
+    internal Configuration Configuration { get; }
+
     private readonly HudEditorWindow hudEditorWindow;
     private readonly HudLayoutController hudLayout;
     private readonly HudSnapController hudSnap;
@@ -51,9 +53,11 @@ public unsafe sealed class Plugin : IDalamudPlugin
 
     public Plugin()
     {
+        Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+
         hudLayout = new HudLayoutController();
         hudSnap = new HudSnapController(hudLayout);
-        hudEditorWindow = new HudEditorWindow(hudLayout, hudSnap);
+        hudEditorWindow = new HudEditorWindow(hudLayout, hudSnap, Configuration);
 
         WindowSystem.AddWindow(hudEditorWindow);
 
