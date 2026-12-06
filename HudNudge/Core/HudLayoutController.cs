@@ -388,14 +388,14 @@ namespace HudNudge
 
         public void UndoLastMove() => StartRestore(false);
 
+        public void RedoLastMove() => StartRestore(true);
+
         /// <summary>The active HUD layout (0-3), or null if it can't be read.</summary>
         private static int? GetCurrentHudLayout()
         {
             var config = AddonConfig.Instance();
             return config == null || config->ActiveDataSet == null ? null : config->ActiveDataSet->CurrentHudLayout;
         }
-
-        public void RedoLastMove() => StartRestore(true);
 
         private void ResetHistory(string reason)
         {

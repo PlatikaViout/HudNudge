@@ -14,7 +14,6 @@ namespace HudNudge.Windows
         private const double SnapGuideDuration = 0.45;
         private const double SnapApplyDelay = 0.25;
         private const double SnapMoveWindow = 0.75;
-        private const float OffsetX = 0f;
         private const float OffsetY = 4f;
 
         // Control widths before UI scaling.
@@ -58,7 +57,6 @@ namespace HudNudge.Windows
         private int observedHistoryRestoreVersion;
         private readonly HoldRepeat moveButtonRepeat = new();
 
-        private HudSnapResult activeSnap;
         private HudSnapResult lastVisibleSnap;
 
         public int MoveStep => config.MoveStep;
@@ -92,9 +90,6 @@ namespace HudNudge.Windows
                 out var posX,
                 out var posY);
             UpdateSelectionState(hasSelection, selectedName, posX, posY);
-
-            if (hasSelection)
-                UpdateMovementTimer(posX, posY);
 
             SuppressSnapAfterHistoryRestore();
 
@@ -362,7 +357,7 @@ namespace HudNudge.Windows
                 return;
             }
 
-            var followPos = hudPos + new Vector2(hudSize.X + OffsetX, OffsetY);
+            var followPos = hudPos + new Vector2(hudSize.X, OffsetY);
             var currentPos = ImGui.GetWindowPos();
             var hudLayoutMoved = !hasWindowPlacement || HasMoved(hudPos, lastHudLayoutWindowPos);
             var editorMoved = hasWindowPlacement
@@ -372,7 +367,7 @@ namespace HudNudge.Windows
 
             if (editorMoved && !hudLayoutMoved)
             {
-                var targetHudPos = currentPos - new Vector2(hudSize.X + OffsetX, OffsetY);
+                var targetHudPos = currentPos - new Vector2(hudSize.X, OffsetY);
                 if (hudLayout.SetHudLayoutWindowPosition(targetHudPos))
                 {
                     hudPos = targetHudPos;
@@ -392,64 +387,42 @@ namespace HudNudge.Windows
         private static bool HasMoved(Vector2 current, Vector2 previous)
             => Vector2.DistanceSquared(current, previous) > 1f;
 
+        /// <summary>
+        /// Keeps X and Y showing the selected element's position, unless you're typing new values, and
+        /// notes when the element last moved (snapping only follows a recent move).
+        /// </summary>
         private void UpdateSelectionState(bool hasSelection, string selectedName, float screenX, float screenY)
         {
             if (!hasSelection)
             {
                 inputsInitialized = false;
-                positionInputsDirty = false;
-                lastSelectedName = string.Empty;
-                lastAnchorIndex = -1;
-                activeSnap = default;
                 lastVisibleSnap = default;
                 return;
             }
 
-            if (inputsInitialized && lastSelectedName == selectedName && lastAnchorIndex == anchorIndex)
+            var changed = !inputsInitialized || lastSelectedName != selectedName || lastAnchorIndex != anchorIndex;
+            var moved = MathF.Abs(screenX - lastScreenX) > 0.5f || MathF.Abs(screenY - lastScreenY) > 0.5f;
+
+            if (changed || moved)
             {
-                SyncPositionInputs(screenX, screenY);
-                return;
+                positionInputsDirty = false;
+                lastScreenX = screenX;
+                lastScreenY = screenY;
+                lastMoveTime = ImGui.GetTime();
             }
 
-            SetPositionInputs(screenX, screenY);
-            positionInputsDirty = false;
-            lastSelectedName = selectedName;
-            lastAnchorIndex = anchorIndex;
-            inputsInitialized = true;
+            if (changed)
+            {
+                lastSelectedName = selectedName;
+                lastAnchorIndex = anchorIndex;
+                inputsInitialized = true;
+            }
 
-            lastScreenX = screenX;
-            lastScreenY = screenY;
-            lastMoveTime = ImGui.GetTime();
-        }
-
-        private void SyncPositionInputs(float screenX, float screenY)
-        {
-            if (isEditingPositionInput || positionInputsDirty)
-                return;
-
-            SetPositionInputs(screenX, screenY);
-        }
-
-        private void SetPositionInputs(float screenX, float screenY)
-        {
-            screenXInput = (int)MathF.Round(screenX);
-            screenYInput = (int)MathF.Round(screenY);
-        }
-
-        private void UpdateMovementTimer(float screenX, float screenY)
-        {
-            var moved =
-                MathF.Abs(screenX - lastScreenX) > 0.5f ||
-                MathF.Abs(screenY - lastScreenY) > 0.5f;
-
-            if (!moved)
-                return;
-
-            lastScreenX = screenX;
-            lastScreenY = screenY;
-            positionInputsDirty = false;
-            SetPositionInputs(screenX, screenY);
-            lastMoveTime = ImGui.GetTime();
+            if (changed || moved || !(isEditingPositionInput || positionInputsDirty))
+            {
+                screenXInput = (int)MathF.Round(screenX);
+                screenYInput = (int)MathF.Round(screenY);
+            }
         }
 
         private void SuppressSnapAfterHistoryRestore()
@@ -458,7 +431,6 @@ namespace HudNudge.Windows
                 return;
 
             observedHistoryRestoreVersion = hudLayout.HistoryRestoreVersion;
-            activeSnap = default;
             lastVisibleSnap = default;
             showSnapGuideUntil = 0;
             suppressSnapUntil = ImGui.GetTime() + SnapMoveWindow + SnapApplyDelay;
@@ -468,10 +440,7 @@ namespace HudNudge.Windows
         private HudSnapResult HandleSnapPreviewAndDelayedSnap(bool hasSelection)
         {
             if (!hasSelection || !IsSnapActive())
-            {
-                activeSnap = default;
                 return default;
-            }
 
             var now = ImGui.GetTime();
 
@@ -484,25 +453,14 @@ namespace HudNudge.Windows
             }
 
             if (now - lastMoveTime >= SnapMoveWindow)
-            {
-                activeSnap = default;
                 return default;
-            }
 
             var snap = hudSnap.PreviewSelectedSnap(config.SnapDistance, config.SnapMode);
 
-            if (!snap.Found)
-            {
-                activeSnap = default;
-                return default;
-            }
+            if (!snap.Found || now - lastMoveTime < SnapApplyDelay)
+                return snap;
 
-            activeSnap = snap;
-
-            if (now - lastMoveTime < SnapApplyDelay)
-                return activeSnap;
-
-            ApplySnap(activeSnap, now);
+            ApplySnap(snap, now);
             return lastVisibleSnap;
         }
 
@@ -522,7 +480,6 @@ namespace HudNudge.Windows
             lastVisibleSnap = snap;
             showSnapGuideUntil = now + SnapGuideDuration;
             suppressSnapUntil = now + SnapGuideDuration;
-            activeSnap = default;
         }
 
         private void DrawSnapPreview(HudSnapResult snapPreview)
