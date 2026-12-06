@@ -9,6 +9,16 @@ using System.Numerics;
 
 namespace HudNudge;
 
+/// <summary>The point of an element that a screen position refers to.</summary>
+public enum HudAnchor
+{
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
 public sealed unsafe class HudLayoutController
 {
     private const uint SaveButtonNodeId = 16;
@@ -213,7 +223,7 @@ public sealed unsafe class HudLayoutController
                );
     }
 
-    public bool TryGetSelectedScreenPosition(string anchor, out string name, out float screenX, out float screenY)
+    public bool TryGetSelectedScreenPosition(HudAnchor anchor, out string name, out float screenX, out float screenY)
     {
         name = string.Empty;
         screenX = 0;
@@ -228,7 +238,7 @@ public sealed unsafe class HudLayoutController
         return true;
     }
 
-    public bool SetSelectedScreenPosition(float x, float y, string anchor = "TopLeft", HudMoveKind kind = HudMoveKind.Nudge)
+    public bool SetSelectedScreenPosition(float x, float y, HudAnchor anchor = HudAnchor.TopLeft, HudMoveKind kind = HudMoveKind.Nudge)
     {
         if (!TryGetSelectedOverlay(out _, out var node))
             return false;
@@ -344,14 +354,14 @@ public sealed unsafe class HudLayoutController
     }
 
     /// <summary>How far the anchor point is from the overlay's top left corner.</summary>
-    private static Vector2 AnchorOffset(string anchor, AtkResNode* node)
+    private static Vector2 AnchorOffset(HudAnchor anchor, AtkResNode* node)
     {
         var fraction = anchor switch
         {
-            "TopRight" => new Vector2(1, 0),
-            "BottomLeft" => new Vector2(0, 1),
-            "BottomRight" => new Vector2(1, 1),
-            "Center" => new Vector2(0.5f, 0.5f),
+            HudAnchor.TopRight => new Vector2(1, 0),
+            HudAnchor.BottomLeft => new Vector2(0, 1),
+            HudAnchor.BottomRight => new Vector2(1, 1),
+            HudAnchor.Center => new Vector2(0.5f, 0.5f),
             _ => Vector2.Zero,
         };
 

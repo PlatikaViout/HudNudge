@@ -27,7 +27,7 @@ public sealed class HudEditorWindow : Window
     private readonly HudSnapController hudSnap;
     private readonly Configuration config;
 
-    private readonly string[] anchorKeys = { "TopLeft", "TopRight", "BottomLeft", "BottomRight", "Center" };
+    private readonly HudAnchor[] anchors = { HudAnchor.TopLeft, HudAnchor.TopRight, HudAnchor.BottomLeft, HudAnchor.BottomRight, HudAnchor.Center };
     private readonly string[] anchorNames = { "Top left", "Top right", "Bottom left", "Bottom right", "Center" };
 
     private readonly HudSnapMode[] snapModes = { HudSnapMode.Both, HudSnapMode.Elements, HudSnapMode.ScreenCenter };
@@ -69,7 +69,7 @@ public sealed class HudEditorWindow : Window
         this.hudSnap = hudSnap;
         this.config = config;
 
-        anchorIndex = Math.Max(0, Array.IndexOf(anchorKeys, config.Anchor));
+        anchorIndex = Math.Max(0, Array.IndexOf(anchors, config.Anchor));
 
         ShowCloseButton = false;
         AllowPinning = false;
@@ -86,7 +86,7 @@ public sealed class HudEditorWindow : Window
         UpdateWindowPlacement();
 
         var hasSelection = hudLayout.TryGetSelectedScreenPosition(
-            anchorKeys[anchorIndex],
+            anchors[anchorIndex],
             out var selectedName,
             out var posX,
             out var posY);
@@ -184,7 +184,7 @@ public sealed class HudEditorWindow : Window
         ImGui.SetNextItemWidth(ComboWidth * Scale);
         if (ImGui.Combo("##anchor", ref anchorIndex, anchorNames, anchorNames.Length))
         {
-            config.Anchor = anchorKeys[anchorIndex];
+            config.Anchor = anchors[anchorIndex];
             config.Save();
         }
 
@@ -256,13 +256,13 @@ public sealed class HudEditorWindow : Window
         if (copiedPosition is not { } copied)
             return;
 
-        hudLayout.SetSelectedScreenPosition(copied.X, copied.Y, anchorKeys[copied.AnchorIndex]);
+        hudLayout.SetSelectedScreenPosition(copied.X, copied.Y, anchors[copied.AnchorIndex]);
         positionInputsDirty = false;
     }
 
     private void ApplyPositionInputs()
     {
-        hudLayout.SetSelectedScreenPosition(screenXInput, screenYInput, anchorKeys[anchorIndex]);
+        hudLayout.SetSelectedScreenPosition(screenXInput, screenYInput, anchors[anchorIndex]);
         positionInputsDirty = false;
     }
 
