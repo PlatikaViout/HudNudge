@@ -6,7 +6,6 @@ using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
-using HudNudge.Windows;
 using System;
 using System.Runtime.InteropServices;
 
@@ -34,7 +33,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IKeyState KeyState { get; private set; } = null!;
 
-    public readonly WindowSystem WindowSystem = new("HudNudge");
+    private readonly WindowSystem windowSystem = new("HudNudge");
 
     private readonly HudEditorWindow hudEditorWindow;
     private readonly HudLayoutController hudLayout;
@@ -55,7 +54,7 @@ public sealed class Plugin : IDalamudPlugin
         hudLayout = new HudLayoutController();
         hudEditorWindow = new HudEditorWindow(hudLayout, new HudSnapController(hudLayout), configuration);
 
-        WindowSystem.AddWindow(hudEditorWindow);
+        windowSystem.AddWindow(hudEditorWindow);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
@@ -74,7 +73,7 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.Draw -= Draw;
         CommandManager.RemoveHandler(CommandName);
 
-        WindowSystem.RemoveAllWindows();
+        windowSystem.RemoveAllWindows();
     }
 
     private static bool IsPhysicalKeyDown(VirtualKey key)
@@ -83,7 +82,7 @@ public sealed class Plugin : IDalamudPlugin
     private void Draw()
     {
         hudEditorWindow.IsOpen = hudLayout.IsHudLayoutOpen;
-        WindowSystem.Draw();
+        windowSystem.Draw();
     }
 
     private void OpenHudLayoutEditor()
