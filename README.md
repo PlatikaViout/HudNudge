@@ -73,10 +73,4 @@ HudNudge\bin\x64\Release\HudNudge\
 
 ## License
 
-HudNudge is licensed under the GNU General Public License v3.0 or later.
-
-Copyright (C) 2026 Plati
-
-When redistributing or modifying this project, preserve the original copyright notice and attribution.
-
-See [LICENSE](LICENSE) for the full license text.
+Licensed under the [GNU General Public License v3.0 or later](LICENSE).
