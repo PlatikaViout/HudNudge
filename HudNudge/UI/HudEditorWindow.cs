@@ -51,6 +51,7 @@ namespace HudNudge.Windows
 
         private float lastScreenX;
         private float lastScreenY;
+        private Vector2 lastSize;
         private double lastMoveTime;
         private double suppressSnapUntil;
         private double showSnapGuideUntil;
@@ -402,13 +403,20 @@ namespace HudNudge.Windows
 
             var changed = !inputsInitialized || lastSelectedName != selectedName || lastAnchorIndex != anchorIndex;
             var moved = MathF.Abs(screenX - lastScreenX) > 0.5f || MathF.Abs(screenY - lastScreenY) > 0.5f;
+            var size = hudLayout.TryGetSelectedBounds(out var bounds) ? bounds.Size : lastSize;
+
+            // A scale or hotbar shape change moves the anchor point too, but isn't a move to snap after.
+            var resized = !changed && size != lastSize;
+            lastSize = size;
 
             if (changed || moved)
             {
                 positionInputsDirty = false;
                 lastScreenX = screenX;
                 lastScreenY = screenY;
-                lastMoveTime = ImGui.GetTime();
+
+                if (!resized)
+                    lastMoveTime = ImGui.GetTime();
             }
 
             if (changed)

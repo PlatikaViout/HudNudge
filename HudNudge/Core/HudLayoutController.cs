@@ -32,6 +32,7 @@ namespace HudNudge
         // The selected element as last seen, and the start of a native move in progress.
         private HudElementRef? observedElement;
         private Vector2 observedPosition;
+        private Vector2 observedSize;
         private Vector2? dragStart;
         private double lastDragMoveTime;
 
@@ -509,7 +510,7 @@ namespace HudNudge
             var mouseReleased = wasLeftMouseDown && !mouseDown;
             wasLeftMouseDown = mouseDown;
 
-            if (!TryGetSelectedState(out var element, out var position))
+            if (!TryGetSelectedState(out var element, out var position) || !TryGetSelectedBounds(out var bounds))
             {
                 FlushDrag(now);
                 observedElement = null;
@@ -521,6 +522,7 @@ namespace HudNudge
                 FlushDrag(now);
                 observedElement = element;
                 observedPosition = position;
+                observedSize = bounds.Size;
                 return;
             }
 
@@ -529,6 +531,17 @@ namespace HudNudge
             if (pendingRestore != null)
             {
                 observedPosition = position;
+                observedSize = bounds.Size;
+                return;
+            }
+
+            // A scale or hotbar shape change resizes the overlay, which moves its corner too. That isn't a
+            // drag, so it's not recorded.
+            if (bounds.Size != observedSize)
+            {
+                FlushDrag(now);
+                observedPosition = position;
+                observedSize = bounds.Size;
                 return;
             }
 
